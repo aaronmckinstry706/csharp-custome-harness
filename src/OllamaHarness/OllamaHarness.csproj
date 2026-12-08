@@ -10,4 +10,12 @@
     <AssemblyName>ollama-harness</AssemblyName>
   </PropertyGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="OllamaHarness.Tests" />
+  </ItemGroup>
+
 </Project>

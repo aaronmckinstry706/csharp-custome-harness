@@ -26,9 +26,17 @@ public sealed class ChatMessage
     /// <summary>Set on role=tool messages: name of the tool whose result this is.</summary>
     public string? ToolName { get; init; }
 
+    /// <summary>
+    /// Harness-only (never serialized): short stand-in for this message's content, used when old tool
+    /// results are elided to save context. Null = not elidable (or already elided).
+    /// </summary>
+    [JsonIgnore]
+    public string? ElidedForm { get; init; }
+
     public static ChatMessage System(string content) => new() { Role = "system", Content = content };
     public static ChatMessage User(string content) => new() { Role = "user", Content = content };
-    public static ChatMessage Tool(string name, string content) => new() { Role = "tool", ToolName = name, Content = content };
+    public static ChatMessage Tool(string name, string content, string? elidedForm = null) =>
+        new() { Role = "tool", ToolName = name, Content = content, ElidedForm = elidedForm };
 }
 
 public sealed class ToolCall

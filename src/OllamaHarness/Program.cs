@@ -3,7 +3,8 @@ using OllamaHarness.Ollama;
 using OllamaHarness.Tools;
 
 // Usage:
-//   ollama-harness [--model M] [--host URL] [--root DIR] [--system TEXT] [--no-think] [--stats] [-p PROMPT]
+//   ollama-harness [--model M] [--host URL] [--root DIR] [--system TEXT|--no-system] [--no-think] [--stats]
+//                  [--num-ctx N] [--keep-tool-results N] [--no-build] [-p PROMPT]
 // No -p => interactive REPL (/reset, /exit).
 
 var model = Environment.GetEnvironmentVariable("OLLAMA_MODEL") ?? "qwen2.5:0.5b";
@@ -11,10 +12,17 @@ var host = Environment.GetEnvironmentVariable("OLLAMA_HOST") ?? "http://127.0.0.
 var root = Directory.GetCurrentDirectory();
 string? prompt = null;
 string? system =
-    "You are a helpful assistant with access to tools. When the user asks about a file's contents, " +
-    "call the read_file tool instead of guessing. Answer concisely.";
+    "You are a coding assistant working in a C# repository. Use tools instead of guessing. " +
+    "Find code with search or list_files, view a file's structure with outline, read one member with read_symbol, " +
+    "and read_file only for small files or line ranges. Edit with replace: old_text must be copied exactly " +
+    "from read_symbol or read_file output (never invented); keep it to the few lines that change. " +
+    "If a tool returns an error, read it and retry with corrected arguments. " +
+    "After editing code, run build and fix any errors. Answer concisely.";
 var showThinking = true;
 var showStats = false;
+var numCtx = 8192;
+var keepToolResults = 3;
+var enableBuild = true;
 
 for (var i = 0; i < args.Length; i++)
 {
@@ -28,9 +36,13 @@ for (var i = 0; i < args.Length; i++)
         case "--no-system": system = null; break;
         case "--no-think": showThinking = false; break;
         case "--stats": showStats = true; break;
+        case "--num-ctx": numCtx = int.Parse(Next()); break;
+        case "--keep-tool-results": keepToolResults = int.Parse(Next()); break;
+        case "--no-build": enableBuild = false; break;
         case "-p" or "--prompt": prompt = Next(); break;
         case "-h" or "--help":
-            Console.WriteLine("ollama-harness [--model M] [--host URL] [--root DIR] [--system TEXT|--no-system] [--no-think] [--stats] [-p PROMPT]");
+            Console.WriteLine("ollama-harness [--model M] [--host URL] [--root DIR] [--system TEXT|--no-system] [--no-think] [--stats]\n" +
+                              "               [--num-ctx N (8192)] [--keep-tool-results N (3)] [--no-build] [-p PROMPT]");
             return 0;
         default:
             Console.Error.WriteLine($"unknown argument: {args[i]}");
@@ -47,12 +59,22 @@ var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
 using var client = new OllamaClient(new Uri(host));
-var tools = new ToolRegistry().Register(new ReadFileTool(root));
+var ws = new Workspace(root);
+var tools = new ToolRegistry()
+    .Register(new ListFilesTool(ws))
+    .Register(new SearchTool(ws))
+    .Register(new OutlineTool(ws))
+    .Register(new ReadSymbolTool(ws))
+    .Register(new ReadFileTool(ws))
+    .Register(new ReplaceTool(ws));
+if (enableBuild) tools.Register(new BuildTool(ws)); // runs MSBuild from the workspace = code execution
 var agent = new ChatAgent(client, tools, model, Console.Out)
 {
     SystemPrompt = system,
     ShowThinking = showThinking,
     ShowStats = showStats,
+    NumCtx = numCtx,
+    KeepRecentToolResults = keepToolResults,
 };
 
 async Task<bool> Turn(string input)
@@ -76,7 +98,7 @@ async Task<bool> Turn(string input)
 
 if (prompt is not null) return await Turn(prompt) ? 0 : 1;
 
-Console.WriteLine($"model={model} host={host} root={root}  (/reset, /exit)");
+Console.WriteLine($"model={model} host={host} root={root} num_ctx={numCtx}  (/reset, /exit)");
 while (true)
 {
     Console.Write("> ");

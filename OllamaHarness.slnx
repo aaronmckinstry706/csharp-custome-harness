@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OllamaHarness/OllamaHarness.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OllamaHarness.Tests/OllamaHarness.Tests.csproj" />
+  </Folder>
+</Solution>

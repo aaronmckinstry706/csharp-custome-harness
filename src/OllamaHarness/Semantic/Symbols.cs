@@ -26,6 +26,8 @@ public sealed class SymbolIds
         return _byKey[key] = _keys.Count;
     }
 
+    public int Count => _keys.Count;
+
     public string? KeyFor(int id) => id >= 1 && id <= _keys.Count ? _keys[id - 1] : null;
 
     public static string? KeyOf(ISymbol symbol)
@@ -170,7 +172,9 @@ public static partial class SymbolResolver
         if (IdSpec().Match(spec) is { Success: true } im)
         {
             var id = int.Parse(im.Groups[1].Value);
-            var key = index.Ids.KeyFor(id) ?? throw new ToolException($"unknown or stale id #{id}; use find_symbol to look it up again");
+            var key = index.Ids.KeyFor(id) ?? throw new ToolException(index.Ids.Count == 0
+                ? $"#{id} is not a known id: ids only come from find_symbol, symbol_at or call_hierarchy results. Pass a name instead, e.g. \"Type.Member\" (search results show it as [in Type.Member])"
+                : $"unknown id #{id} (known: #1-#{index.Ids.Count}); use an id from an earlier result or find_symbol");
             return await FromKeyAsync(solution, key, ct)
                    ?? throw new ToolException($"#{id} no longer exists (renamed or deleted?); use find_symbol");
         }

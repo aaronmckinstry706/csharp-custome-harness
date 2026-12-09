@@ -170,21 +170,23 @@ public sealed class CallHierarchyTool(CodeIndex index, int maxLines = 80, int ne
           "type": "object",
           "properties": {
             "symbol":           { "type": "string",  "description": "#id from an earlier result, a name like \"Calc.Add\", or \"path.cs:line\"." },
-            "direction":        { "type": "string",  "enum": ["callers", "callees", "implementations", "base", "references"], "description": "Default callers." },
+            "direction":        { "type": "string",  "enum": ["callers", "callees", "implementations", "base", "references"], "description": "callers = who calls it; callees = what it calls; implementations = derived/overriding; base = what it overrides/implements; references = all usages." },
             "depth":            { "type": "integer", "description": "Levels to expand, 1-3. Default 1." },
             "include_external": { "type": "boolean", "description": "Include framework/library symbols. Default false." },
             "path":             { "type": "string",  "description": "Optional file to disambiguate a symbol name." },
             "offset":           { "type": "integer", "description": "Skip this many first-level results (paging). Default 0." },
             "max_results":      { "type": "integer", "description": "First-level results to show. Default 20." }
           },
-          "required": ["symbol"]
+          "required": ["symbol", "direction"]
         }
         """);
 
     protected override async Task<string> RunAsync(Solution solution, JsonElement args, CancellationToken ct)
     {
         var spec = ToolArgs.RequireString(args, "symbol");
-        var direction = Navigator.ParseDirection(ToolArgs.GetString(args, "direction"));
+        // Required: defaulting silently answered the wrong question when small models omitted it.
+        var direction = Navigator.ParseDirection(ToolArgs.GetString(args, "direction")
+            ?? throw new ToolException("missing required argument 'direction' (callers, callees, implementations, base or references)"));
         var depth = Math.Clamp(ToolArgs.GetInt(args, "depth") ?? 1, 1, 3);
         var includeExternal = ToolArgs.GetBool(args, "include_external") ?? false;
         var path = ToolArgs.GetString(args, "path");

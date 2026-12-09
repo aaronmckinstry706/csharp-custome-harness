@@ -144,7 +144,7 @@ public sealed class NavigationTests(NavigationFixture f) : IClassFixture<Navigat
     [Fact]
     public async Task Callers_AttributesLocalFunctionAndLambdaCallsToEnclosingMember()
     {
-        var r = Norm(await Hierarchy(new { symbol = "Helper.Format" }));
+        var r = Norm(await Hierarchy(new { symbol = "Helper.Format", direction = "callers" }));
         var line = NavFixture.LineOf(NavFixture.Report, "string Line(IShape s)");
         Assert.Equal([
             "callers of # method Helper.Format(double)  Report.cs:" + NavFixture.LineOf(NavFixture.Report, "public static string Format"),
@@ -155,9 +155,9 @@ public sealed class NavigationTests(NavigationFixture f) : IClassFixture<Navigat
     [Fact]
     public async Task Callers_OfType_AreConstructorCallers()
     {
-        var r = Norm(await Hierarchy(new { symbol = "Circle" }));
+        var r = Norm(await Hierarchy(new { symbol = "Circle", direction = "callers" }));
         Assert.Equal($"  # method App.Run()  calls at Report.cs:{NavFixture.LineOf(NavFixture.Report, "new Circle(1)")}", r[1]);
-        Assert.Contains("is not constructed directly; use direction=references", await Hierarchy(new { symbol = "IShape" }));
+        Assert.Contains("is not constructed directly; use direction=references", await Hierarchy(new { symbol = "IShape", direction = "callers" }));
     }
 
     [Fact]
@@ -287,24 +287,25 @@ public sealed class NavigationTests(NavigationFixture f) : IClassFixture<Navigat
     [Fact]
     public async Task SymbolSpecs_IdPositionAndErrors()
     {
-        var first = await Hierarchy(new { symbol = "Helper.Format" });
+        var first = await Hierarchy(new { symbol = "Helper.Format", direction = "callers" });
         var id = Regex.Match(first, @"callers of (#\d+)").Groups[1].Value;
-        Assert.Equal(Norm(first), Norm(await Hierarchy(new { symbol = id })));
-        Assert.Equal(Norm(first), Norm(await Hierarchy(new { symbol = $"Report.cs:{NavFixture.LineOf(NavFixture.Report, "public static string Format")}" })));
+        Assert.Equal(Norm(first), Norm(await Hierarchy(new { symbol = id, direction = "callers" })));
+        Assert.Equal(Norm(first), Norm(await Hierarchy(new { symbol = $"Report.cs:{NavFixture.LineOf(NavFixture.Report, "public static string Format")}", direction = "callers" })));
 
-        var ambiguous = await Hierarchy(new { symbol = "Area" });
+        var ambiguous = await Hierarchy(new { symbol = "Area", direction = "callers" });
         Assert.StartsWith("error: 'Area' is ambiguous; call again with one of these ids:", ambiguous);
         Assert.Contains("method BigSquare.Area()  Shapes.cs:29", ambiguous);
 
-        Assert.Contains("ambiguous", await Hierarchy(new { symbol = "Area", path = "Shapes.cs" })); // all 5 are in that file
-        Assert.StartsWith("callers of", Norm(await Hierarchy(new { symbol = "ShapeBase.Describe", path = "ShapeBase" }))[0]); // junk path ignored
-        Assert.StartsWith("callers of", Norm(await Hierarchy(new { symbol = "Helper.Format", path = "Shapes.cs" }))[0]);   // wrong file: ignored, not fatal
-        Assert.Contains("method Circle.Area()", await Hierarchy(new { symbol = "Area@18", path = "Shapes.cs" }));
-        Assert.StartsWith("error: unknown or stale id #9999", await Hierarchy(new { symbol = "#9999" }));
-        Assert.StartsWith("error: no source declaration named 'Nope'", await Hierarchy(new { symbol = "Nope" }));
+        Assert.Contains("ambiguous", await Hierarchy(new { symbol = "Area", path = "Shapes.cs", direction = "callers" })); // all 5 are in that file
+        Assert.StartsWith("callers of", Norm(await Hierarchy(new { symbol = "ShapeBase.Describe", path = "ShapeBase", direction = "callers" }))[0]); // junk path ignored
+        Assert.StartsWith("callers of", Norm(await Hierarchy(new { symbol = "Helper.Format", path = "Shapes.cs", direction = "callers" }))[0]);   // wrong file: ignored, not fatal
+        Assert.Contains("method Circle.Area()", await Hierarchy(new { symbol = "Area@18", path = "Shapes.cs", direction = "callers" }));
+        Assert.StartsWith("error: unknown id #9999 (known: #1-#", await Hierarchy(new { symbol = "#9999", direction = "callers" }));
+        Assert.StartsWith("error: missing required argument 'direction'", await new CallHierarchyTool(f.Index).CallViaRegistry(new { symbol = "Helper.Format" }));
+        Assert.StartsWith("error: no source declaration named 'Nope'", await Hierarchy(new { symbol = "Nope", direction = "callers" }));
         Assert.StartsWith("error: unknown direction 'sideways'", await Hierarchy(new { symbol = "Helper.Format", direction = "sideways" }));
-        Assert.StartsWith("callers of", Norm(await Hierarchy(new { symbol = "Helper.Format(double d)" }))[0]); // tolerated
-        Assert.StartsWith("callers of # method Helper.Format", Norm(await Hierarchy(new { symbol = "helper.format" }))[0]); // case fallback
+        Assert.StartsWith("callers of", Norm(await Hierarchy(new { symbol = "Helper.Format(double d)", direction = "callers" }))[0]); // tolerated
+        Assert.StartsWith("callers of # method Helper.Format", Norm(await Hierarchy(new { symbol = "helper.format", direction = "callers" }))[0]); // case fallback
     }
 
     [Fact]
@@ -391,12 +392,12 @@ public sealed class CodeIndexSyncTests
         using var index = new CodeIndex(t.Ws, useMsBuild: false);
         var hierarchy = new CallHierarchyTool(index);
 
-        var before = await hierarchy.Call(new { symbol = "Report.Log" });
+        var before = await hierarchy.Call(new { symbol = "Report.Log", direction = "callers" });
         var id = Regex.Match(before, @"callers of (#\d+)").Groups[1].Value;
         Assert.Contains("Report.Add(IShape)", before);
 
         await new ReplaceTool(t.Ws).Call(new { path = "Report.cs", old_text = "        Log(\"added\");\n", new_text = "" });
-        var after = await hierarchy.Call(new { symbol = id });
+        var after = await hierarchy.Call(new { symbol = id, direction = "callers" });
         Assert.DoesNotContain("[code index", after); // incremental, no reload
         Assert.Contains("(none: no callers found", after);
     }
@@ -420,10 +421,10 @@ public sealed class CodeIndexSyncTests
         t.Write("Shapes.cs", NavFixture.Shapes);
         using var index = new CodeIndex(t.Ws, useMsBuild: false);
         var hierarchy = new CallHierarchyTool(index);
-        var id = Regex.Match(await hierarchy.Call(new { symbol = "Helper.Format" }), @"callers of (#\d+)").Groups[1].Value;
+        var id = Regex.Match(await hierarchy.Call(new { symbol = "Helper.Format", direction = "callers" }), @"callers of (#\d+)").Groups[1].Value;
 
         t.Write("More.cs", "namespace Demo; public static class More { public static string X() => Helper.Format(1); }");
-        var after = await hierarchy.Call(new { symbol = id });
+        var after = await hierarchy.Call(new { symbol = id, direction = "callers" });
         Assert.StartsWith("[code index: ad-hoc", after);
         Assert.Contains("method More.X()  calls at More.cs:1", after);
     }
@@ -437,7 +438,7 @@ public sealed class CodeIndexSyncTests
         t.Write("Report.cs", NavFixture.Report);
         using var index = new CodeIndex(t.Ws, useMsBuild: true, allowRestore: true);
 
-        var r = await new CallHierarchyTool(index).Call(new { symbol = "Helper.Format" });
+        var r = await new CallHierarchyTool(index).Call(new { symbol = "Helper.Format", direction = "callers" });
         Assert.Matches(@"^\[code index: msbuild: \. \(1 project\), \d+ files", r); // incl. generated obj/*.g.cs
         Assert.Contains("method Report.Render()  calls at Report.cs:", r);
         Assert.True(File.Exists(Path.Combine(t.Root, "obj", "project.assets.json")));
@@ -450,7 +451,7 @@ public sealed class CodeIndexSyncTests
         t.Write("Broken.csproj", "<Project><this is not xml");
         t.Write("A.cs", "public class A { public void M() { N(); } public void N() { } }");
         using var index = new CodeIndex(t.Ws, useMsBuild: true, allowRestore: false);
-        var r = await new CallHierarchyTool(index).Call(new { symbol = "A.N" });
+        var r = await new CallHierarchyTool(index).Call(new { symbol = "A.N", direction = "callers" });
         Assert.StartsWith("[code index: ad-hoc (", r);
         Assert.Contains("method A.M()  calls at A.cs:1", r);
     }

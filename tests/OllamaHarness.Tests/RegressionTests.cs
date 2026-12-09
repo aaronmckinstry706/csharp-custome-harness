@@ -293,3 +293,13 @@ public sealed class SpecRoundTripTests(SpecRoundTripFixture f) : IClassFixture<S
         Assert.Contains($"[{total - 2} more; call again with offset=2]", capped);
     }
 }
+
+public sealed class ReadSymbolLeniencyTests(SpecRoundTripFixture f) : IClassFixture<SpecRoundTripFixture>
+{
+    [Fact]
+    public async Task StrayHash_AndMissingPath_AreTolerated_WhenIndexed()
+    {
+        var r = await new ReadSymbolTool(f.T.Ws, f.Index).CallViaRegistry(new { name = "#Use.Run", path = "Use.cs" });
+        Assert.Contains("public static int Run()", r);
+    }
+}

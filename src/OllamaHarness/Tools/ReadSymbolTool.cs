@@ -30,7 +30,11 @@ public sealed partial class ReadSymbolTool(Workspace ws, Semantic.CodeIndex? ind
     {
         var name = ToolArgs.RequireString(args, "name", "symbol", "id", "query").Trim();
         int? idLine = null;
+        // "#Square.Area": a name with a stray '#' (ids are "#<digits>").
+        if (name.Length > 1 && name[0] == '#' && !char.IsDigit(name[1])) name = name[1..];
         var path = ToolArgs.GetString(args, "path");
+        // Like call_hierarchy: with the index available, a path that doesn't exist is ignored rather than fatal.
+        if (path is not null && index is not null && !File.Exists(ws.Resolve(path))) path = null;
         if (IdName().IsMatch(name) || path is null)
         {
             // Ids, and names without a path, go through the semantic index (same resolver as call_hierarchy).

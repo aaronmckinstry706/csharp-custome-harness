@@ -37,8 +37,8 @@ public sealed partial class ReplaceTool(Workspace ws, int contextLines = 3) : IT
     public async Task<string> InvokeAsync(JsonElement args, CancellationToken ct)
     {
         var path = ToolArgs.RequireString(args, "path");
-        var oldText = (ToolArgs.GetString(args, "old_text") ?? "").ReplaceLineEndings("\n");
-        var newText = (ToolArgs.GetString(args, "new_text") ?? "").ReplaceLineEndings("\n");
+        var oldText = Workspace.NormalizeNewlines(ToolArgs.GetString(args, "old_text") ?? "");
+        var newText = Workspace.NormalizeNewlines(ToolArgs.GetString(args, "new_text") ?? "");
         if (oldText.Length == 0) throw new ToolException("old_text must not be empty");
 
         var full = ws.ResolveExistingFile(path);

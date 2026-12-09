@@ -24,29 +24,31 @@ tests/OllamaHarness.Tests/ xUnit: every tool, plus the agent loop against a fake
 ## Tools
 | Tool | Args | Returns |
 |---|---|---|
-| `list_files` | `path=".", recursive=false, glob?, max_results=100` | dirs end with `/`; recursive = root-relative file paths |
+| `list_files` | `path=".", recursive=false, glob?, max_results=100` | dirs end with `/`; recursive = root-relative file paths; a glob with a `/` (`src/**/*.cs`) recurses |
 | `search` | `pattern, path=".", glob?, ignore_case=false, max_results=20` | `path:line: text  [in Type.Member]` (the `[in …]` part is C# only, from the syntax tree; an invalid regex is searched as literal text) |
-| `outline` | `path` (.cs) | `start-end kind signature`, nested types indented, no bodies (Roslyn syntax tree) |
-| `read_symbol` | `name` (`#12`, `Run`, `Agent.Run`, `Run@42`), `path` (not needed for `#id`) | source of the matching declaration(s), without line numbers |
-| `read_file` | `path, start_line?, max_lines?` | line-numbered text, capped at 64 KB |
+| `outline` | `path` (.cs) | `start-end kind signature`, nested types indented, no bodies (Roslyn syntax tree); functions among top-level statements are listed under them |
+| `read_symbol` | `name` (`#12`, `Run`, `Agent.Run`, `Run@42`, or any name as results print it), `path` (optional for a `#id` or, with navigation on, a name unique in the project) | source of the matching declaration(s), without line numbers |
+| `read_file` | `path, start_line?, max_lines?` | line-numbered text, capped at 64 KB (a single longer line is cut) |
 | `replace` | `path, old_text, new_text` | `old_text` must match exactly once (see below); returns the edited region |
 | `find_symbol` | `query` (`Calc`, `Calc.Add`, partial names), `kind?`, `max_results=20` | `#id kind Type.Member(params)  path:line`, exact matches first |
 | `symbol_at` | `path, line, col?` | symbols declared/used on that line, with #ids, plus `[in #id enclosing member]` |
 | `call_hierarchy` | `symbol, direction=callers, depth=1 (max 3), include_external=false, path?, offset=0, max_results=20` | one level of the tree per call; expand a node by passing its `#id` (see below) |
-| `build` | `project?` | `dotnet build` errors/warnings as `path:line:col: error CODE: msg`, de-duplicated, capped at 10/5 |
+| `build` | `project?` | `dotnet build` errors/warnings as `path:line:col: error CODE: msg`, de-duplicated, capped at 10/5. Without a project at the root it builds the only project below it, or lists the candidates |
 
 `replace` fallbacks for small models:
-- Line-number prefixes copied from `read_file` output are stripped.
+- Line-number prefixes copied from `read_file` output are stripped, but only when the text as given isn't in the file (tab-separated data looks the same).
 - With 0 exact matches, it retries ignoring indentation and whitespace runs; the match must be unique, and `new_text` is re-indented to fit.
 - If that fails, the error shows the closest lines.
 - With more than 1 match, the error lists the line numbers.
 
-CRLF line endings and the BOM are preserved.
+CRLF line endings and the BOM are preserved; only CRLF/LF count as line breaks (form feeds, U+2028 etc. are kept as-is). Files that aren't valid UTF-8 are not edited.
 
 ### Call hierarchy
 Like Visual Studio's Call Hierarchy window, but you expand it by passing an id: each result line has a `#id`, and calling
 `call_hierarchy` again with that id expands the node. Only the new level enters the context, and old levels get elided like any other tool result.
-`symbol` accepts `#12`, `Type.Member` (`Name@line` / `path` to disambiguate; tolerates `Name(int x)`), or `path.cs:line[:col]`.
+`symbol` accepts `#12`, `Type.Member` (`Name@line` / `path` to disambiguate; a parameter list picks an overload), or `path.cs:line[:col]`.
+Names round-trip as results print them: `IRepo<T>.Get(int)`, `Counter.this[int]`, `Money.operator -(Money)`, `Money.implicit operator decimal`, `Primary.Primary(int)`, `Explicit.IDisposable.Dispose()`.
+Source-generated code (no file on disk) is treated like external code. Local functions are folded into their containing member, so a function among top-level statements is reached via `Program.<top-level statements>`.
 An ambiguous name is an error that lists candidate ids.
 
 | direction (aliases) | meaning |
@@ -79,7 +81,7 @@ Measured on a generated 67k-line, 400-file project: load 1.4 s (MSBuild) or 0.3 
 (150 ms includes the file-timestamp check after an edit); ~250–300 MB peak memory.
 
 Skipped by all file tools: `.git bin obj node_modules packages .vs .idea .vscode TestResults` (.gitignore is not parsed).
-A rooted path outside the root (e.g. `/src/A.cs`) is read as root-relative. `..` escapes and symlink escapes are refused.
+A rooted path outside the root (e.g. `/src/A.cs`) is read as root-relative. `..` escapes are refused, and so is any path that leads outside the root through a symlink anywhere along it (the file or a parent directory); such symlinked files are also skipped by `search`/`list_files`.
 
 **Security:** `build` and MSBuild project loading both run MSBuild logic from the workspace, and `replace` can edit `.csproj` files, so together they amount to arbitrary code execution inside the workspace.
 `--no-build` disables both (navigation then uses the ad-hoc compilation). `--no-nav` removes the three navigation tools (10 → 7 tool schemas, for very small models).
@@ -96,7 +98,7 @@ A rooted path outside the root (e.g. `/src/A.cs`) is read as root-relative. `..`
 ```bash
 ollama pull qwen2.5:3b
 dotnet run --project src/OllamaHarness -- -p "Fix the bug in Calc.Add and build"
-dotnet run --project src/OllamaHarness            # REPL: /reset, /exit; Ctrl+C cancels the turn
+dotnet run --project src/OllamaHarness            # REPL: /reset, /exit; Ctrl+C cancels the running turn, or exits at the prompt
 dotnet test
 ```
 Flags: `--model M` (env `OLLAMA_MODEL`, default `qwen2.5:0.5b`), `--host URL` (env `OLLAMA_HOST`), `--root DIR`,

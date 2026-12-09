@@ -176,8 +176,14 @@ public sealed class Workspace
             throw new ToolException("file is not valid UTF-8 (another encoding?); editing it would corrupt it");
         }
         var crlf = raw.Contains("\r\n");
-        return new TextFile(raw.ReplaceLineEndings("\n"), crlf, bom);
+        return new TextFile(NormalizeNewlines(raw), crlf, bom);
     }
+
+    /// <summary>
+    /// CRLF -> LF only. Not string.ReplaceLineEndings: it also turns form feeds, U+0085, U+2028 and U+2029 into
+    /// newlines, which shifted line numbers and made every edit rewrite those characters as '\n'.
+    /// </summary>
+    public static string NormalizeNewlines(string s) => s.Replace("\r\n", "\n");
 
     public static async Task WriteTextAsync(string full, TextFile file, CancellationToken ct)
     {

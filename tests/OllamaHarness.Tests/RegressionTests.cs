@@ -83,6 +83,18 @@ public sealed class FileRegressionTests
     }
 
     [Fact]
+    public async Task Replace_KeepsFormFeedsAndUnicodeLineSeparators_LineNumbersAgree()
+    {
+        using var t = new TestWorkspace();
+        const string original = "a\fb\nvar s = \"x\u2028y\";\nlast\n";
+        t.Write("f.txt", original);
+        Assert.Contains("3\tlast", await new ReadFileTool(t.Ws).CallViaRegistry(new { path = "f.txt" }));
+        Assert.Contains("f.txt:3: last", await new SearchTool(t.Ws).CallViaRegistry(new { pattern = "last" }));
+        Assert.StartsWith("ok", await new ReplaceTool(t.Ws).CallViaRegistry(new { path = "f.txt", old_text = "last", new_text = "LAST" }));
+        Assert.Equal(original.Replace("last", "LAST"), t.Read("f.txt"));
+    }
+
+    [Fact]
     public async Task ListFiles_GlobWithDirectory_ImpliesRecursive()
     {
         using var t = new TestWorkspace();

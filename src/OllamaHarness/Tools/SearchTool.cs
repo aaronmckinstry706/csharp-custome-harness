@@ -66,7 +66,9 @@ public sealed class SearchTool(Workspace ws, int maxFileBytes = 1 << 20, int max
             if (new FileInfo(file).Length > maxFileBytes || Workspace.LooksBinary(file)) continue;
 
             var rel = ws.Relative(file);
-            var lines = await File.ReadAllLinesAsync(file, ct);
+            // Same line splitting as read_file/replace, so line numbers agree (only CRLF/LF are line breaks).
+            var lines = (await Workspace.ReadTextAsync(file, ct)).Text.Split('\n');
+            if (lines.Length > 0 && lines[^1].Length == 0) lines = lines[..^1];
             var shown = new List<(int Line, string Text)>();
             var fileHit = false;
             for (var i = 0; i < lines.Length; i++)

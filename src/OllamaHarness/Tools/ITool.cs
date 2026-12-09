@@ -51,10 +51,25 @@ public sealed class ToolRegistry
 
         try
         {
-            return await tool.InvokeAsync(call.Function.Arguments, ct);
+            return await tool.InvokeAsync(NormalizeArguments(call.Function.Arguments), ct);
         }
         catch (OperationCanceledException) { throw; }
         catch (ToolException ex) { return $"error: {ex.Message}"; }
         catch (Exception ex) { return $"error: {ex.GetType().Name}: {ex.Message}"; }
     }
+
+    /// <summary>Some models send arguments as a JSON-encoded string ("{\"path\":\"a.cs\"}") or null: make it an object.</summary>
+    internal static JsonElement NormalizeArguments(JsonElement args)
+    {
+        if (args.ValueKind == JsonValueKind.String && args.GetString() is { } raw && raw.TrimStart().StartsWith('{'))
+        {
+            try { return JsonDocument.Parse(raw).RootElement.Clone(); }
+            catch (JsonException) { throw new ToolException("arguments must be a JSON object; got a string that is not valid JSON"); }
+        }
+        if (args.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return EmptyObject;
+        if (args.ValueKind != JsonValueKind.Object) throw new ToolException($"arguments must be a JSON object, got {args.ValueKind.ToString().ToLowerInvariant()}");
+        return args;
+    }
+
+    private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement.Clone();
 }

@@ -31,22 +31,26 @@ var enableNav = true;
 
 for (var i = 0; i < args.Length; i++)
 {
-    string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} requires a value");
+    var flag = args[i];
+    string? Next() => i + 1 < args.Length ? args[++i] : null;
+    int? NextInt(int min) => int.TryParse(Next(), out var n) && n >= min ? n : null;
     switch (args[i])
     {
-        case "--model" or "-m": model = Next(); break;
-        case "--host": host = Next(); break;
-        case "--root": root = Path.GetFullPath(Next()); break;
-        case "--system": system = Next(); break;
+        case "--model" or "-m": model = Next() ?? Usage<string>($"{flag} requires a value"); break;
+        case "--host": host = Next() ?? Usage<string>($"{flag} requires a value"); break;
+        case "--root": root = Path.GetFullPath(Next() ?? Usage<string>($"{flag} requires a value")); break;
+        case "--system": system = Next() ?? Usage<string>($"{flag} requires a value"); break;
         case "--no-system": system = null; break;
         case "--no-think": showThinking = false; break;
         case "--stats": showStats = true; break;
-        case "--num-ctx": numCtx = int.Parse(Next()); break;
-        case "--keep-tool-results": keepToolResults = int.Parse(Next()); break;
+        case "--num-ctx": numCtx = NextInt(min: 256) ?? Usage<int>($"{flag} requires an integer >= 256"); break;
+        case "--keep-tool-results": keepToolResults = NextInt(min: 0) ?? Usage<int>($"{flag} requires an integer >= 0"); break;
         case "--no-build": enableBuild = false; break;
         case "--no-nav": enableNav = false; break;
-        case "-p" or "--prompt": prompt = Next(); break;
-        case "--call": directCalls.Add((Next(), Next())); break;
+        case "-p" or "--prompt": prompt = Next() ?? Usage<string>($"{flag} requires a value"); break;
+        case "--call":
+            directCalls.Add((Next() ?? Usage<string>("--call requires TOOL and JSON"), Next() ?? Usage<string>("--call requires TOOL and JSON")));
+            break;
         case "-h" or "--help":
             Console.WriteLine("ollama-harness [--model M] [--host URL] [--root DIR] [--system TEXT|--no-system] [--no-think] [--stats]\n" +
                               "               [--num-ctx N (8192)] [--keep-tool-results N (3)] [--no-build] [--no-nav] [-p PROMPT]\n" +
@@ -55,18 +59,29 @@ for (var i = 0; i < args.Length; i++)
                               "--call TOOL JSON runs a tool directly without a model (repeatable), e.g. --call find_symbol '{\"query\":\"Run\"}'");
             return 0;
         default:
-            Console.Error.WriteLine($"unknown argument: {args[i]}");
-            return 2;
+            Usage<string>($"unknown argument: {flag}");
+            break;
     }
+}
+if (!Directory.Exists(root)) Usage<string>($"--root directory not found: {root}");
+
+static T Usage<T>(string message)
+{
+    Console.Error.WriteLine($"{message} (see --help)");
+    Environment.Exit(2);
+    return default!;
 }
 
 // OLLAMA_HOST may be "host:port" without scheme (ollama CLI convention).
 if (!host.Contains("://")) host = "http://" + host;
 if (!host.EndsWith('/')) host += "/";
 
-// Ctrl+C cancels the in-flight turn; in the REPL a fresh token is created afterwards.
-var cts = new CancellationTokenSource();
-Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+// Ctrl+C cancels the running turn (or --call); with nothing running it exits as usual.
+CancellationTokenSource? running = null;
+Console.CancelKeyPress += (_, e) =>
+{
+    if (running is { } r) { e.Cancel = true; r.Cancel(); }
+};
 
 using var client = new OllamaClient(new Uri(host));
 var ws = new Workspace(root);
@@ -89,14 +104,24 @@ if (codeIndex is not null)
 }
 if (directCalls.Count > 0)
 {
+    using var callCts = running = new CancellationTokenSource();
+    var failed = false;
     foreach (var (tool, json) in directCalls)
     {
-        var call = new ToolCall { Function = new ToolCallFunction { Name = tool, Arguments = System.Text.Json.JsonDocument.Parse(json).RootElement.Clone() } };
+        System.Text.Json.JsonElement callArgs;
+        try { callArgs = System.Text.Json.JsonDocument.Parse(json).RootElement.Clone(); }
+        catch (System.Text.Json.JsonException ex)
+        {
+            Console.Error.WriteLine($"$ {tool} {json}\ninvalid JSON: {ex.Message}");
+            failed = true;
+            continue;
+        }
+        var call = new ToolCall { Function = new ToolCallFunction { Name = tool, Arguments = callArgs } };
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var result = await tools.InvokeAsync(call, cts.Token);
+        var result = await tools.InvokeAsync(call, callCts.Token);
         Console.WriteLine($"$ {tool} {json}   ({sw.ElapsedMilliseconds} ms, {result.Length} chars)\n{result}");
     }
-    return 0;
+    return failed ? 2 : 0;
 }
 
 var agent = new ChatAgent(client, tools, model, Console.Out)
@@ -110,12 +135,14 @@ var agent = new ChatAgent(client, tools, model, Console.Out)
 
 async Task<bool> Turn(string input)
 {
+    // A fresh token per turn: a Ctrl+C at the prompt or after a cancelled turn can't leak into the next one.
+    using var turnCts = running = new CancellationTokenSource();
     try
     {
-        await agent.RunTurnAsync(input, cts.Token);
+        await agent.RunTurnAsync(input, turnCts.Token);
         return true;
     }
-    catch (OperationCanceledException) when (cts.IsCancellationRequested)
+    catch (OperationCanceledException) when (turnCts.IsCancellationRequested)
     {
         Console.Error.WriteLine("\n[cancelled]");
         return false;
@@ -125,6 +152,7 @@ async Task<bool> Turn(string input)
         Console.Error.WriteLine($"\n[error] {ex.Message}");
         return false;
     }
+    finally { running = null; }
 }
 
 if (prompt is not null) return await Turn(prompt) ? 0 : 1;
@@ -138,10 +166,6 @@ while (true)
     if (string.IsNullOrWhiteSpace(line)) continue;
     if (line.Trim() == "/reset") { agent.Reset(); Console.WriteLine("[history cleared]"); continue; }
 
-    if (!await Turn(line) && cts.IsCancellationRequested)
-    {
-        cts.Dispose();
-        cts = new CancellationTokenSource();
-    }
+    await Turn(line);
 }
 return 0;

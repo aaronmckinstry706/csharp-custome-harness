@@ -124,12 +124,19 @@ public static class SymbolText
             _ => false,
         });
 
-    public static bool IsInSource(ISymbol s) => s.Locations.Any(l => l.IsInSource);
+    /// <summary>Declared in a file on disk; source-generated code (in-memory "obj/.../X.g.cs") counts as external.</summary>
+    public static bool IsInSource(ISymbol s) => s.Locations.Any(IsOnDisk);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> OnDisk = new(StringComparer.Ordinal);
+
+    /// <summary>A source location whose file exists (generated documents have a path but no file).</summary>
+    public static bool IsOnDisk(Location l) =>
+        l.IsInSource && l.SourceTree?.FilePath is { Length: > 0 } p && OnDisk.GetOrAdd(p, File.Exists);
 
     /// <summary>"src/Calc.cs:5" for the first source location, "(external)" otherwise.</summary>
     public static string Where(ISymbol s, FileSandbox ws)
     {
-        var loc = s.Locations.FirstOrDefault(l => l.IsInSource);
+        var loc = s.Locations.FirstOrDefault(IsOnDisk);
         return loc is null ? "(external)" : Where(loc, ws);
     }
 
@@ -209,34 +216,65 @@ public static partial class SymbolResolver
             atLine = l;
             spec = spec[..at];
         }
-        if (spec.IndexOf('(') is var paren and > 0) spec = spec[..paren];
-        if (spec.IndexOf('<') is var lt and > 0) spec = spec[..lt];
-
-        var parts = spec.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        // Parameter list as results print it ("(Money, Money)"): used below to pick an overload.
+        var paramList = spec.IndexOf('(') is var pi and > 0 ? NoSpaces(spec[pi..]) : null;
+        spec = BareName(spec);
+        var parts = SplitQualified(spec);
         if (parts.Length == 0) throw new ToolException($"cannot parse symbol '{spec}'");
         var leaf = parts[^1];
         var qualifiers = parts[..^1];
+        var isOperator = leaf.StartsWith("operator", StringComparison.Ordinal) || leaf.Contains(" operator", StringComparison.Ordinal);
 
         // Exact case first; small models often get case wrong ("helper.format"), so fall back to ignoring it.
+        // Names as results print them must round-trip: indexers ("Counter.this[int]"), operators ("Money.operator -"),
+        // constructors ("Primary.Primary(int)") and explicit implementations ("Explicit.IDisposable.Dispose").
+        if (leaf.Equals("this", StringComparison.OrdinalIgnoreCase)) leaf = "this";
+        var special = leaf == "this" || isOperator || qualifiers.Length > 0 && leaf == qualifiers[^1];
+        if (special && qualifiers.Length == 0)
+            throw new ToolException($"qualify '{spec}' with its type, e.g. \"TypeName.{spec}\"");
         List<ISymbol> candidates = [];
-        foreach (var cmp in new[] { StringComparer.Ordinal, StringComparer.OrdinalIgnoreCase })
+        foreach (var cmp in new[] { StringComparison.Ordinal, StringComparison.OrdinalIgnoreCase })
         {
-            var found = await SymbolFinder.FindSourceDeclarationsAsync(solution, n => cmp.Equals(n, leaf), SymbolFilter.TypeAndMember, ct);
-            candidates = Dedupe(found.Where(SymbolText.IsNavigable)
-                .Select(SymbolText.Normalize)
-                .Where(s => qualifiers.Length == 0 || ContainerSuffixMatches(s, qualifiers, cmp)));
+            IEnumerable<ISymbol> found;
+            if (special)
+            {
+                // Indexer/operator/ctor names ("this[]", "op_Addition", ".ctor") aren't in the declaration index
+                // under the names models use: find the containing type, then pick from its members.
+                var typeName = qualifiers[^1];
+                var types = (await SymbolFinder.FindSourceDeclarationsAsync(solution, n => n.Equals(typeName, cmp), SymbolFilter.Type, ct))
+                    .Where(t => ContainerSuffixMatches(t, qualifiers[..^1], cmp));
+                found = types.OfType<INamedTypeSymbol>().SelectMany(t => t.GetMembers()).Where(m =>
+                    leaf == "this" ? m is IPropertySymbol { IsIndexer: true }
+                    : isOperator ? m is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } && DisplayEndsWith(m, spec, cmp)
+                    : m is IMethodSymbol { MethodKind: MethodKind.Constructor });
+                // A type nested in a same-named type ("Outer.Outer") is rare; "T.T" falls through to it below.
+                if (!isOperator && leaf != "this" && !found.Any()) special = false;
+            }
+            else found = [];
+
+            if (!special)
+            {
+                Func<string, bool> nameMatches = n => n.Equals(leaf, cmp) || n.EndsWith("." + leaf, cmp);
+                found = (await SymbolFinder.FindSourceDeclarationsAsync(solution, nameMatches, SymbolFilter.TypeAndMember, ct))
+                    .Where(s => qualifiers.Length == 0 || ContainerSuffixMatches(s, qualifiers, cmp) || DisplayEndsWith(s, spec, cmp));
+            }
+            // Implicit default ctors are kept: callees list them ("IntRepo.IntRepo()"), so the name must resolve.
+            candidates = Dedupe(found.Where(SymbolText.IsInSource).Where(s => SymbolText.IsNavigable(s) || s is IMethodSymbol { MethodKind: MethodKind.Constructor }).Select(SymbolText.Normalize));
             if (candidates.Count > 0) break;
         }
+        if (paramList is not null && candidates.Count > 1 &&
+            candidates.Where(c => SymbolText.Display(c) is var d && d.IndexOf('(') is var p and >= 0 &&
+                                  NoSpaces(d[p..]).Equals(paramList, StringComparison.OrdinalIgnoreCase)).ToList() is [_, ..] exact)
+            candidates = exact;
 
-        // A type name with a matching constructor request ("Calc.Calc") is rare; types win over their ctors by default.
         // path only disambiguates; ignore junk the model puts there ("ShapeBase", "src/X.cs:line").
         if (path is not null && path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && TryResolveFile(index, path) is { } full)
         {
-            var inFile = candidates.Where(s => s.Locations.Any(loc => loc.IsInSource && SamePath(loc, full))).ToList();
+            var inFile = candidates.Where(s => s.Locations.Any(loc => SymbolText.IsOnDisk(loc) && SamePath(loc, full))).ToList();
             if (inFile.Count > 0) candidates = inFile;
         }
         if (atLine is { } line && candidates.Count > 1)
-            candidates = [candidates.MinBy(s => s.Locations.Where(x => x.IsInSource).Min(x => Math.Abs(x.GetLineSpan().StartLinePosition.Line + 1 - line)))!];
+            candidates = [candidates.MinBy(s => s.Locations.Where(SymbolText.IsOnDisk).Min(x => Math.Abs(x.GetLineSpan().StartLinePosition.Line + 1 - line)))!];
 
         return candidates.Count switch
         {
@@ -257,13 +295,57 @@ public static partial class SymbolResolver
             string.Join('\n', candidates.Take(10).Select(c => $"  {SymbolText.Label(c, index.Ids)}  {SymbolText.Where(c, index.Files)}")) +
             (candidates.Count > 10 ? $"\n  [+{candidates.Count - 10} more]" : ""));
 
-    private static bool ContainerSuffixMatches(ISymbol s, string[] qualifiers, StringComparer cmp)
+    /// <summary>"IRepo&lt;T&gt;.Get(int)" / "Counter.this[int]" -> "IRepo.Get" / "Counter.this": drop type args and parameter lists.</summary>
+    internal static string BareName(string spec)
+    {
+        if (spec.IndexOf('(') is var paren and > 0) spec = spec[..paren];
+        if (spec.IndexOf('[') is var bracket and > 0) spec = spec[..bracket];
+        // Balanced (possibly nested) generic argument lists anywhere, not just at the end.
+        string prev;
+        do { prev = spec; spec = GenericArgs().Replace(spec, ""); } while (spec != prev);
+        return spec.Trim();
+    }
+
+    /// <summary>Split on '.'; everything from "operator" on is one part ("operator +", "implicit operator int").</summary>
+    private static string[] SplitQualified(string spec)
+    {
+        var op = spec.IndexOf("operator", StringComparison.Ordinal);
+        var head = op > 0 ? spec[..op] : op == 0 ? "" : spec;
+        var parts = head.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        if (op >= 0)
+        {
+            // "implicit operator int" / "explicit operator X": keep the keyword with the operator.
+            var opName = spec[op..].Trim();
+            if (parts.Count > 0 && parts[^1].Split(' ')[^1] is "implicit" or "explicit" && parts[^1] is var last)
+            {
+                var words = last.Split(' ');
+                opName = $"{words[^1]} {opName}";
+                if (words.Length == 1) parts.RemoveAt(parts.Count - 1);
+                else parts[^1] = string.Join(' ', words[..^1]);
+            }
+            parts.Add(opName);
+        }
+        return [.. parts];
+    }
+
+    /// <summary>Display name (type args and parameters removed, spaces ignored) equals or ends with ".spec".</summary>
+    private static bool DisplayEndsWith(ISymbol s, string spec, StringComparison cmp)
+    {
+        var display = NoSpaces(BareName(SymbolText.Display(s)));
+        var want = NoSpaces(spec);
+        return display.Equals(want, cmp) || display.EndsWith("." + want, cmp);
+    }
+
+    private static string NoSpaces(string s) => s.Replace(" ", "");
+
+    private static bool ContainerSuffixMatches(ISymbol s, string[] qualifiers, StringComparison cmp)
     {
         var chain = new List<string>();
         for (var c = s.ContainingSymbol; c is not null && !(c is INamespaceSymbol { IsGlobalNamespace: true }); c = c.ContainingSymbol)
             chain.Insert(0, c.Name);
         return chain.Count >= qualifiers.Length &&
-               chain.Skip(chain.Count - qualifiers.Length).SequenceEqual(qualifiers, cmp);
+               chain.Skip(chain.Count - qualifiers.Length).SequenceEqual(qualifiers,
+                   cmp == StringComparison.Ordinal ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Distinct by stable key (multi-target projects yield one symbol per target framework).</summary>
@@ -359,6 +441,7 @@ public static partial class SymbolResolver
             Dedupe(declared), Dedupe(referenced).Where(r => !declared.Contains(r, SymbolEqualityComparer.Default)).ToList(), enclosing);
     }
 
+    [GeneratedRegex(@"<[^<>]*>")] private static partial Regex GenericArgs();
     [GeneratedRegex(@"^#(\d+)$")] private static partial Regex IdSpec();
     [GeneratedRegex(@"^([^#\s]+?)\s*#\d+$")] private static partial Regex NameWithId();
     [GeneratedRegex(@"^(#\d+)\s+\S")] private static partial Regex LeadingId();

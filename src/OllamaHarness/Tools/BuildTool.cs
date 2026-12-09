@@ -42,6 +42,7 @@ public sealed partial class BuildTool(Workspace ws, TimeSpan? timeout = null, in
             note = $"[note: '{project}' is not a project/solution; built the working directory instead]\n";
             target = ws.Root;
         }
+        if (Directory.Exists(target)) target = PickProjectIn(target, ref note);
 
         var psi = new ProcessStartInfo("dotnet")
         {
@@ -76,6 +77,29 @@ public sealed partial class BuildTool(Workspace ws, TimeSpan? timeout = null, in
         return note + Summarize(output, proc.ExitCode);
     }
 
+    /// <summary>
+    /// `dotnet build DIR` needs exactly one project/solution directly in DIR. Pick the solution if there is one;
+    /// with none in DIR, use the only one below it; otherwise ask the model to choose.
+    /// </summary>
+    private string PickProjectIn(string dir, ref string note)
+    {
+        static bool IsProject(string f) => ProjectExtensions.Contains(Path.GetExtension(f));
+        static bool IsSolution(string f) => Path.GetExtension(f).StartsWith(".sln", StringComparison.OrdinalIgnoreCase);
+
+        var here = Directory.GetFiles(dir).Where(IsProject).Order(StringComparer.Ordinal).ToList();
+        if (here.Count == 1) return dir;
+        if (here.Count > 1)
+            return here.Count(IsSolution) == 1 ? here.Single(IsSolution)
+                : throw new ToolException($"several projects in {ws.Relative(dir)}; pass one as project: {string.Join(", ", here.Select(ws.Relative))}");
+
+        var below = ws.EnumerateFiles(dir, recursive: true).Where(IsProject).Take(9).ToList();
+        if (below.Count == 0) throw new ToolException($"no project or solution file in {ws.Relative(dir)} or below");
+        if (below.Count > 1)
+            throw new ToolException($"no project in {ws.Relative(dir)} itself; pass one as project: {string.Join(", ", below.Take(8).Select(ws.Relative))}{(below.Count > 8 ? ", …" : "")}");
+        note += $"[note: built {ws.Relative(below[0])}, the only project]\n";
+        return below[0];
+    }
+
     internal string Summarize(string output, int exitCode)
     {
         var seen = new HashSet<string>();
@@ -95,8 +119,11 @@ public sealed partial class BuildTool(Workspace ws, TimeSpan? timeout = null, in
                 if (Path.IsPathRooted(file)) file = ws.Relative(file);
                 loc = $"{file}:{fm.Groups["line"].Value}:{fm.Groups["col"].Value}";
             }
+            else if (Path.IsPathRooted(loc) && ws.Relative(loc) is var rel && !rel.StartsWith("..", StringComparison.Ordinal))
+                loc = rel; // positionless (e.g. NuGet errors on a .csproj)
             var sev = m.Groups["sev"].Value;
-            var line = $"{loc}: {sev} {m.Groups["code"].Value}: {m.Groups["msg"].Value.Trim()}";
+            var code = m.Groups["code"].Success ? " " + m.Groups["code"].Value : "";
+            var line = $"{loc}: {sev}{code}: {m.Groups["msg"].Value.Trim()}";
             if (!seen.Add(line)) continue; // multi-target builds repeat diagnostics
             (sev == "error" ? errors : warnings).Add(line);
         }
@@ -119,7 +146,7 @@ public sealed partial class BuildTool(Workspace ws, TimeSpan? timeout = null, in
     }
 
     // "<loc>: error CS1002: ; expected [/path/proj.csproj]"  (loc may be "file(line,col)" or e.g. "MSBUILD")
-    [GeneratedRegex(@"^(?<loc>.*?):\s*(?<sev>error|warning)\s+(?<code>[A-Za-z]+\d+)\s*:\s*(?<msg>.*?)(?:\s+\[[^\]]+\])?$")]
+    [GeneratedRegex(@"^(?<loc>.*?):\s*(?<sev>error|warning)(?:\s+(?<code>[A-Za-z]+\d+))?\s*:\s*(?<msg>.*?)(?:\s+\[[^\]]+\])?$")]
     private static partial Regex Diagnostic();
 
     [GeneratedRegex(@"^(?<file>.+)\((?<line>\d+),(?<col>\d+)(?:,\d+,\d+)?\)$")]

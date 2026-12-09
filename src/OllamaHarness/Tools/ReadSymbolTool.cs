@@ -19,7 +19,7 @@ public sealed partial class ReadSymbolTool(Workspace ws, Semantic.CodeIndex? ind
         {
           "type": "object",
           "properties": {
-            "path": { "type": "string", "description": "C# file path. Optional when name is a #id." },
+            "path": { "type": "string", "description": "C# file path. Optional for a #id or a name unique in the project." },
             "name": { "type": "string", "description": "#id, or symbol name optionally qualified (Type.Member) or with @line." }
           },
           "required": ["name"]
@@ -29,16 +29,14 @@ public sealed partial class ReadSymbolTool(Workspace ws, Semantic.CodeIndex? ind
     public async Task<string> InvokeAsync(JsonElement args, CancellationToken ct)
     {
         var name = ToolArgs.RequireString(args, "name", "symbol", "id", "query").Trim();
-        string path;
         int? idLine = null;
-        if (IdName().IsMatch(name))
+        var path = ToolArgs.GetString(args, "path");
+        if (IdName().IsMatch(name) || path is null)
         {
-            if (index is null) throw new ToolException("#ids are not available (navigation disabled); pass path and name");
-            (path, idLine) = await LocateIdAsync(index, name, ct);
-        }
-        else
-        {
-            path = ToolArgs.GetString(args, "path") ?? throw new ToolException("missing 'path' (required unless name is a #id)");
+            // Ids, and names without a path, go through the semantic index (same resolver as call_hierarchy).
+            if (index is null)
+                throw new ToolException(path is null ? "missing 'path' (required: navigation is disabled)" : "#ids are not available (navigation disabled); pass path and name");
+            (path, idLine) = await LocateAsync(index, name, null, ct);
         }
         CSharpSymbols.EnsureCSharp(path);
         var file = await Workspace.ReadTextAsync(ws.ResolveExistingFile(path), ct);
@@ -60,17 +58,32 @@ public sealed partial class ReadSymbolTool(Workspace ws, Semantic.CodeIndex? ind
             atLine = l;
             name = name[..at];
         }
-        // Tolerate "Foo()" / "Foo(int x)" from the model.
-        if (name.IndexOf('(') is var paren and > 0) name = name[..paren];
-
-        var parts = name.Split('.', StringSplitOptions.RemoveEmptyEntries);
-        var leaf = parts[^1];
-        var qualifiers = parts[..^1];
+        // Names as other tools print them: "IRepo<T>.Get(int)", "Counter.this[int]", "Money.operator -(Money)".
+        var bare = Semantic.SymbolResolver.BareName(name);
+        var opAt = bare.IndexOf("operator", StringComparison.Ordinal);
+        var parts = (opAt > 0 ? bare[..opAt] : opAt == 0 ? "" : bare).Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        if (opAt >= 0) parts.Add(bare[opAt..]);
+        if (parts.Count == 0) throw new ToolException($"cannot parse name '{name}'");
+        var leaf = NoSpaces(parts[^1]);
+        var qualifiers = parts[..^1].ToArray();
 
         var matches = symbols
-            .Where(s => s.Kind != "namespace" && s.Names.Contains(leaf, StringComparer.Ordinal))
+            .Where(s => s.Kind != "namespace" && s.Names.Any(n => NoSpaces(n) == leaf))
             .Where(s => qualifiers.Length == 0 || EndsWith(s.Containers, qualifiers))
             .ToList();
+
+        if (matches.Count == 0 && index is not null)
+        {
+            // e.g. explicit implementations ("Explicit.IDisposable.Dispose"): let the semantic resolver try.
+            try
+            {
+                var (semPath, semLine) = await LocateAsync(index, name, path, ct);
+                if (ws.Resolve(semPath) == ws.Resolve(path))
+                    matches = symbols.Where(s => s.Kind != "namespace" && s.StartLine <= semLine && semLine <= s.EndLine)
+                        .OrderBy(s => s.EndLine - s.StartLine).Take(1).ToList();
+            }
+            catch (ToolException) { }
+        }
 
         if (matches.Count == 0)
         {
@@ -83,12 +96,14 @@ public sealed partial class ReadSymbolTool(Workspace ws, Semantic.CodeIndex? ind
         return Render(matches, file.Text, path, matches.Count);
     }
 
-    private static async Task<(string Path, int Line)> LocateIdAsync(Semantic.CodeIndex index, string id, CancellationToken ct)
+    private static string NoSpaces(string s) => s.Replace(" ", "");
+
+    private static async Task<(string Path, int Line)> LocateAsync(Semantic.CodeIndex index, string spec, string? path, CancellationToken ct)
     {
         var solution = await index.GetSolutionAsync(ct);
-        var symbol = await Semantic.SymbolResolver.ResolveAsync(index, solution, id, null, ct);
-        var loc = symbol.Locations.FirstOrDefault(l => l.IsInSource && !string.IsNullOrEmpty(l.SourceTree?.FilePath))
-                  ?? throw new ToolException($"{id} ({Semantic.SymbolText.Display(symbol)}) has no source in this workspace");
+        var symbol = await Semantic.SymbolResolver.ResolveAsync(index, solution, spec, path, ct);
+        var loc = symbol.Locations.FirstOrDefault(Semantic.SymbolText.IsOnDisk)
+                  ?? throw new ToolException($"{spec} ({Semantic.SymbolText.Display(symbol)}) has no source in this workspace");
         return (index.Files.Relative(Path.GetFullPath(loc.SourceTree!.FilePath)), loc.GetLineSpan().StartLinePosition.Line + 1);
     }
 

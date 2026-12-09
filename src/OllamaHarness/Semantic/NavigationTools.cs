@@ -63,7 +63,7 @@ public sealed class FindSymbolTool(CodeIndex index, int defaultMax = 20) : Seman
         var qualifiers = parts[..^1];
 
         var found = await SymbolFinder.FindSourceDeclarationsWithPatternAsync(solution, leaf, SymbolFilter.TypeAndMember, ct);
-        var matches = SymbolResolver.Dedupe(found.Where(SymbolText.IsNavigable).Select(SymbolText.Normalize))
+        var matches = SymbolResolver.Dedupe(found.Where(s => SymbolText.IsNavigable(s) && SymbolText.IsInSource(s)).Select(SymbolText.Normalize))
             .Where(s => qualifiers.Length == 0 || QualifiersMatch(s, qualifiers))
             .Where(s => kind is null || KindMatches(s, kind))
             .OrderBy(s => Rank(s.Name, leaf))
@@ -230,10 +230,18 @@ public sealed class CallHierarchyTool(CodeIndex index, int maxLines = 80, int ne
             return;
         }
 
-        var page = children.Edges.Skip(level == 1 ? offset : 0).Take(level == 1 ? max : nestedFanOut).ToList();
+        var start = level == 1 ? offset : 0;
+        if (start >= children.Edges.Count && children.Edges.Count > 0)
+        {
+            Emit(sb, st, $"{indent}(nothing at offset={start}; there are {children.Edges.Count})");
+            return;
+        }
+        var page = children.Edges.Skip(start).Take(level == 1 ? max : nestedFanOut).ToList();
+        var shown = 0;
         foreach (var edge in page)
         {
             if (st.Lines >= maxLines) { st.Truncated = true; break; }
+            shown++;
             var key = KeyOf(edge.Target);
             var line = new StringBuilder(indent).Append(SymbolText.Label(edge.Target, Index.Ids));
             AppendLocation(line, st.Direction, edge);
@@ -247,16 +255,18 @@ public sealed class CallHierarchyTool(CodeIndex index, int maxLines = 80, int ne
                 await RenderChildrenAsync(sb, st, edge.Target, level + 1, 0, nestedFanOut, ct);
         }
 
-        var shownEnd = (level == 1 ? offset : 0) + page.Count;
+        var shownEnd = start + shown; // not page.Count: the line limit may have cut the page short
         var remaining = children.Edges.Count - shownEnd;
         if (remaining > 0)
             Emit(sb, st, level == 1
                 ? $"{indent}[{remaining} more; call again with offset={shownEnd}]"
                 : $"{indent}[{remaining} more; expand #{Index.Ids.IdOf(parent)} directly]");
         if (children.HiddenExternal.Count > 0)
+        {
+            var names = children.HiddenExternal.Select(SymbolText.ShortName).Distinct().ToList(); // overloads share a name
             Emit(sb, st, $"{indent}[{children.HiddenExternal.Count} external hidden: " +
-                         string.Join(", ", children.HiddenExternal.Take(4).Select(SymbolText.ShortName)) +
-                         (children.HiddenExternal.Count > 4 ? ", …" : "") + "; include_external=true to show]");
+                         string.Join(", ", names.Take(4)) + (names.Count > 4 ? ", …" : "") + "; include_external=true to show]");
+        }
         if (children.Unresolved.Count > 0)
             Emit(sb, st, $"{indent}[{children.Unresolved.Count} unresolved (does not compile): " +
                          string.Join(", ", children.Unresolved.Take(3)) + (children.Unresolved.Count > 3 ? ", …" : "") + "]");
@@ -282,10 +292,11 @@ public sealed class CallHierarchyTool(CodeIndex index, int maxLines = 80, int ne
             .Select(s => (File: SymbolText.RelPath(s, Index.Files), Line: s.GetLineSpan().StartLinePosition.Line + 1))
             .Distinct()
             .GroupBy(x => x.File)
-            .OrderBy(g => g.Key, StringComparer.Ordinal);
+            .OrderBy(g => g.Key, StringComparer.Ordinal)
+            .ToList();
         var parts = new List<string>();
         var shown = 0;
-        var total = sites.Count;
+        var total = byFile.Sum(g => g.Count()); // distinct lines: several calls on one line count once
         foreach (var g in byFile)
         {
             if (shown >= 6) break;
@@ -304,10 +315,16 @@ public sealed class CallHierarchyTool(CodeIndex index, int maxLines = 80, int ne
             sb.Append("  (none: no references in the loaded projects)\n");
             return;
         }
+        if (offset >= refs.Count)
+        {
+            sb.Append($"  (nothing at offset={offset}; there are {refs.Count})\n");
+            return;
+        }
         foreach (var r in refs.Skip(offset).Take(max))
         {
             var text = r.LineText.Length > 120 ? r.LineText[..120] + "…" : r.LineText;
             sb.Append("  ").Append(SymbolText.Where(r.Location, Index.Files)).Append(": ").Append(text);
+            if (r.Count > 1) sb.Append($"  (x{r.Count})");
             if (r.Enclosing is not null) sb.Append("  [in ").Append(SymbolText.Label(r.Enclosing, Index.Ids)).Append(']');
             sb.Append('\n');
         }

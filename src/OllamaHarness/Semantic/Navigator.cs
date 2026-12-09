@@ -63,7 +63,7 @@ public static class Navigator
             var note = symbol is INamedTypeSymbol
                 ? (targets.Count > 1 ? $"new {SymbolText.Display(called)}" : null)
                 : info.IsDirect || SymbolEqualityComparer.Default.Equals(called, symbol) ? null : $"via {SymbolText.Display(called)}";
-            edges.Add(caller, info.Locations.Where(l => l.IsInSource), note);
+            edges.Add(caller, info.Locations.Where(SymbolText.IsOnDisk), note);
         }
         var sorted = edges.ToList().OrderBy(e => SiteKey(e.Sites.FirstOrDefault()), StringComparer.Ordinal).ToList();
         return new Children(sorted, [], edges.Count == 0 ? "no callers found in the loaded projects" : null);
@@ -179,7 +179,7 @@ public static class Navigator
         foreach (var m in all.ToList().Where(m => m.IsAbstract || m.IsVirtual || m.IsOverride))
             all.AddRange(await SymbolFinder.FindOverridesAsync(m, solution, cancellationToken: ct)); // transitive
         return SymbolResolver.Dedupe(all.Select(SymbolText.Normalize).Where(s => !s.IsAbstract && SymbolText.IsInSource(s)))
-            .OrderBy(s => SiteKey(s.Locations.FirstOrDefault(l => l.IsInSource)), StringComparer.Ordinal)
+            .OrderBy(s => SiteKey(s.Locations.FirstOrDefault(SymbolText.IsOnDisk)), StringComparer.Ordinal)
             .ToList();
     }
 
@@ -221,7 +221,7 @@ public static class Navigator
             _ => [],
         };
         return SymbolResolver.Dedupe(found.Select(SymbolText.Normalize).Where(SymbolText.IsInSource))
-            .OrderBy(s => SiteKey(s.Locations.FirstOrDefault(l => l.IsInSource)), StringComparer.Ordinal)
+            .OrderBy(s => SiteKey(s.Locations.FirstOrDefault(SymbolText.IsOnDisk)), StringComparer.Ordinal)
             .ToList();
     }
 
@@ -279,7 +279,8 @@ public static class Navigator
 
     // ---- references (flat) ----
 
-    public sealed record Reference(Location Location, string LineText, ISymbol? Enclosing);
+    /// <summary>One line with references; <see cref="Count"/> &gt; 1 when the line references the symbol several times.</summary>
+    public sealed record Reference(Location Location, string LineText, ISymbol? Enclosing, int Count = 1);
 
     public static async Task<List<Reference>> ReferencesAsync(ISymbol symbol, Solution solution, CancellationToken ct)
     {
@@ -289,11 +290,18 @@ public static class Navigator
         var key = SymbolIds.KeyOf(symbol);
         var own = refs.Where(r => SymbolIds.KeyOf(SymbolText.Normalize(r.Definition)) == key);
         var seen = new HashSet<(string, int)>();
+        var byLine = new Dictionary<(string, int), int>(); // (path, line) -> index in result
         var result = new List<Reference>();
-        foreach (var loc in own.SelectMany(r => r.Locations).Where(l => !l.IsImplicit && l.Location.IsInSource))
+        foreach (var loc in own.SelectMany(r => r.Locations).Where(l => !l.IsImplicit && SymbolText.IsOnDisk(l.Location)))
         {
             var span = loc.Location.GetLineSpan();
             if (!seen.Add((span.Path, loc.Location.SourceSpan.Start))) continue; // linked docs (multi-target)
+            if (byLine.TryGetValue((span.Path, span.StartLinePosition.Line), out var existing))
+            {
+                result[existing] = result[existing] with { Count = result[existing].Count + 1 };
+                continue;
+            }
+            byLine[(span.Path, span.StartLinePosition.Line)] = result.Count;
             var text = await loc.Document.GetTextAsync(ct);
             var line = text.Lines[span.StartLinePosition.Line].ToString().Trim();
             var model = await loc.Document.GetSemanticModelAsync(ct);

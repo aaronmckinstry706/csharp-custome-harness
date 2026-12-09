@@ -19,8 +19,14 @@ public sealed class Workspace
 
     public string Root { get; }
 
-    public Workspace(string root) =>
+    /// <summary><see cref="Root"/> with every symlink resolved; escape checks compare against this.</summary>
+    private readonly string _realRoot;
+
+    public Workspace(string root)
+    {
         Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        _realRoot = RealPath(Root);
+    }
 
     /// <summary>Resolve a model-supplied path (relative to root) to a full path; throws if it escapes the root.</summary>
     public string Resolve(string path)
@@ -37,13 +43,40 @@ public sealed class Workspace
         }
         else full = Path.GetFullPath(Path.Combine(Root, path));
         EnsureUnderRoot(full, path);
-
-        // Symlinks whose final target escapes the root are refused.
-        FileSystemInfo info = Directory.Exists(full) ? new DirectoryInfo(full) : new FileInfo(full);
-        if (info.Exists && info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
-            EnsureUnderRoot(target.FullName, path);
+        // A symlink anywhere in the path (the file itself or any parent dir) must not lead outside the root.
+        if (!IsUnderRealRoot(RealPath(full)))
+            throw new ToolException($"access denied: '{path}' is outside the working directory");
         return full;
     }
+
+    /// <summary>
+    /// Like POSIX realpath: <paramref name="full"/> with symlinks resolved in every component.
+    /// Components that don't exist are kept as-is.
+    /// </summary>
+    internal static string RealPath(string full, int depth = 0)
+    {
+        if (depth > 40) throw new ToolException("too many levels of symbolic links");
+        var root = Path.GetPathRoot(full)!;
+        var current = root;
+        var segments = full[root.Length..].Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        foreach (var seg in segments)
+        {
+            var next = Path.Combine(current, seg);
+            FileSystemInfo info = Directory.Exists(next) ? new DirectoryInfo(next) : new FileInfo(next);
+            if (info.LinkTarget is not null)
+            {
+                var target = info.ResolveLinkTarget(returnFinalTarget: true);
+                // The target may itself sit under symlinked dirs; dangling links resolve to where they point.
+                next = target is null ? next : RealPath(target.FullName, depth + 1);
+            }
+            current = next;
+        }
+        return current;
+    }
+
+    private bool IsUnderRealRoot(string real) =>
+        real.Equals(_realRoot, PathCmp) || real.StartsWith(_realRoot + Path.DirectorySeparatorChar, PathCmp);
 
     public string ResolveExistingFile(string path)
     {
@@ -70,7 +103,10 @@ public sealed class Workspace
 
     public static bool IsIgnoredDir(string name) => IgnoredDirs.Contains(name);
 
-    /// <summary>Files under <paramref name="dir"/>, ordinal-sorted, skipping ignored dirs and symlinked dirs.</summary>
+    /// <summary>
+    /// Files under <paramref name="dir"/>, ordinal-sorted, skipping ignored dirs, symlinked dirs and
+    /// symlinked files that point outside the root.
+    /// </summary>
     public IEnumerable<string> EnumerateFiles(string dir, bool recursive)
     {
         var stack = new Stack<string>();
@@ -87,7 +123,9 @@ public sealed class Workspace
             catch (UnauthorizedAccessException) { continue; }
 
             Array.Sort(files, StringComparer.Ordinal);
-            foreach (var f in files) yield return f;
+            foreach (var f in files)
+                if (new FileInfo(f).LinkTarget is null || IsUnderRealRoot(RealPath(f)))
+                    yield return f;
 
             if (!recursive) continue;
             Array.Sort(dirs, StringComparer.Ordinal);

@@ -37,14 +37,23 @@ public sealed partial class ReplaceTool(Workspace ws, int contextLines = 3) : IT
     public async Task<string> InvokeAsync(JsonElement args, CancellationToken ct)
     {
         var path = ToolArgs.RequireString(args, "path");
-        var oldText = StripLineNumbers((ToolArgs.GetString(args, "old_text") ?? "").ReplaceLineEndings("\n"));
-        var newText = StripLineNumbers((ToolArgs.GetString(args, "new_text") ?? "").ReplaceLineEndings("\n"));
+        var oldText = (ToolArgs.GetString(args, "old_text") ?? "").ReplaceLineEndings("\n");
+        var newText = (ToolArgs.GetString(args, "new_text") ?? "").ReplaceLineEndings("\n");
         if (oldText.Length == 0) throw new ToolException("old_text must not be empty");
-        if (oldText == newText) throw new ToolException("old_text and new_text are identical; nothing to change");
 
         var full = ws.ResolveExistingFile(path);
         var file = await Workspace.ReadTextAsync(full, ct);
         var text = file.Text;
+
+        // Models often paste read_file output ("12\tcode"). Strip those prefixes, but only when the text as
+        // given isn't in the file (TSV data looks the same) and only from new_text if old_text had them.
+        if (!text.Contains(oldText, StringComparison.Ordinal) && StripLineNumbers(oldText) is var stripped && stripped != oldText)
+        {
+            oldText = stripped;
+            newText = StripLineNumbers(newText);
+        }
+        if (oldText.Trim().Length == 0) throw new ToolException("old_text must contain more than whitespace/line numbers");
+        if (oldText == newText) throw new ToolException("old_text and new_text are identical; nothing to change");
 
         var positions = AllIndexesOf(text, oldText);
         string updated;
@@ -177,7 +186,9 @@ public sealed partial class ReplaceTool(Workspace ws, int contextLines = 3) : IT
         var first = LineOf(text, editStart) - 1;
         var last = LineOf(text, editStart + Math.Max(0, newLen - 1)) - 1;
         var from = Math.Max(0, first - contextLines);
-        var to = Math.Min(lines.Length - 1, last + contextLines);
+        var lineCount = lines.Length - (lines.Length > 1 && lines[^1].Length == 0 ? 1 : 0); // trailing newline isn't a line
+        var to = Math.Min(lineCount - 1, last + contextLines);
+        from = Math.Min(from, to);
 
         var sb = new StringBuilder();
         for (var i = from; i <= to; i++)

@@ -43,7 +43,15 @@ public sealed class ReadFileTool(Workspace ws, int maxBytes = 64 * 1024) : ITool
         {
             var line = $"{(i + 1).ToString().PadLeft(width)}\t{lines[i]}\n";
             if (sb.Length + line.Length > maxBytes)
-                return sb.Append($"[truncated at line {i}; {lines.Length} lines total. Call again with start_line={i + 1}]\n").ToString();
+            {
+                if (sb.Length > 0)
+                    return sb.Append($"[truncated at line {i}; {lines.Length} lines total. Call again with start_line={i + 1}]\n").ToString();
+                // A single line bigger than the cap: show its start, otherwise the model could never get past it.
+                var keep = Math.Max(0, maxBytes - 200);
+                sb.Append(line.AsSpan(0, keep)).Append($"\n[line {i + 1} cut at {keep} of {lines[i].Length} chars]\n");
+                if (i + 1 < lines.Length) sb.Append($"[{lines.Length} lines total. Call again with start_line={i + 2}]\n");
+                return sb.ToString();
+            }
             sb.Append(line);
         }
         if (end < lines.Length) sb.Append($"[showing lines {startLine}-{end} of {lines.Length}]\n");

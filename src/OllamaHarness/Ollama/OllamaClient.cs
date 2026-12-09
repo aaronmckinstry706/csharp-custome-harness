@@ -46,7 +46,7 @@ public sealed class OllamaClient(HttpClient http) : IDisposable
             await using var stream = await response.Content.ReadAsStreamAsync(ct);
             using var reader = new StreamReader(stream);
 
-            while (await reader.ReadLineAsync(ct) is { } line)
+            while (await ReadLineAsync(reader, ct) is { } line)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
 
@@ -66,6 +66,18 @@ public sealed class OllamaClient(HttpClient http) : IDisposable
                 yield return chunk;
                 if (chunk.Done) yield break;
             }
+            // Without a done chunk the reply is partial (server crashed / connection closed): don't pass it off as complete.
+            throw new OllamaException("Ollama stream ended before the response was complete");
+        }
+    }
+
+    /// <summary>Connection drops mid-stream surface as IOException/HttpRequestException: report them like other Ollama failures.</summary>
+    private static async Task<string?> ReadLineAsync(StreamReader reader, CancellationToken ct)
+    {
+        try { return await reader.ReadLineAsync(ct); }
+        catch (Exception ex) when (ex is IOException or HttpRequestException && !ct.IsCancellationRequested)
+        {
+            throw new OllamaException($"Connection to Ollama lost mid-response: {ex.Message}", ex);
         }
     }
 

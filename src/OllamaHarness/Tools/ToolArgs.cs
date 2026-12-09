@@ -34,8 +34,11 @@ public static class ToolArgs
         return v.ValueKind switch
         {
             JsonValueKind.Number when v.TryGetInt32(out var i) => i,
+            JsonValueKind.Number when v.TryGetDouble(out var d) && d == Math.Floor(d) && Math.Abs(d) <= int.MaxValue => (int)d, // "3.0"
             JsonValueKind.String when string.IsNullOrWhiteSpace(v.GetString()) => null,
             JsonValueKind.String when int.TryParse(v.GetString(), out var i) => i,
+            JsonValueKind.String when double.TryParse(v.GetString(), System.Globalization.CultureInfo.InvariantCulture, out var d)
+                                      && d == Math.Floor(d) && Math.Abs(d) <= int.MaxValue => (int)d,
             _ => throw new ToolException($"argument '{name}' must be an integer"),
         };
     }

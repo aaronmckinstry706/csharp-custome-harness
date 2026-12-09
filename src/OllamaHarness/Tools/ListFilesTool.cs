@@ -36,6 +36,9 @@ public sealed class ListFilesTool(Workspace ws) : ITool
         var dir = ws.ResolveExistingDirectory(path);
         var globRx = string.IsNullOrWhiteSpace(glob) ? null : Workspace.GlobToRegex(glob);
 
+        // A glob with a directory part ("src/**/*.cs") can only match below this level.
+        if (glob is not null && glob.Replace('\\', '/').Contains('/')) recursive = true;
+
         IEnumerable<string> entries;
         if (recursive)
         {
@@ -44,7 +47,7 @@ public sealed class ListFilesTool(Workspace ws) : ITool
         else
         {
             var dirs = Directory.GetDirectories(dir)
-                .Where(d => !Workspace.IsIgnoredDir(Path.GetFileName(d)))
+                .Where(d => !Workspace.IsIgnoredDir(Path.GetFileName(d)) && ws.StaysInside(d))
                 .Select(d => ws.Relative(d) + "/")
                 .Order(StringComparer.Ordinal);
             entries = dirs.Concat(ws.EnumerateFiles(dir, recursive: false).Select(ws.Relative));

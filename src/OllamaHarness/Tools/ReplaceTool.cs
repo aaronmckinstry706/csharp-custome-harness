@@ -42,7 +42,7 @@ public sealed partial class ReplaceTool(Workspace ws, int contextLines = 3) : IT
         if (oldText.Length == 0) throw new ToolException("old_text must not be empty");
 
         var full = ws.ResolveExistingFile(path);
-        var file = await Workspace.ReadTextAsync(full, ct);
+        var file = await Workspace.ReadTextAsync(full, ct, strict: true);
         var text = file.Text;
 
         // Models often paste read_file output ("12\tcode"). Strip those prefixes, but only when the text as

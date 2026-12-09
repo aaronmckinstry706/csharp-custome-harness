@@ -106,7 +106,8 @@ public sealed class SearchTool(Workspace ws, int maxFileBytes = 1 << 20, int max
         CSharpSymbol? best = null;
         foreach (var s in symbols)
         {
-            if (s.Kind == "namespace" || line < s.StartLine || line > s.EndLine) continue;
+            // Top-level functions stay "top-level statements": the semantic tools can't resolve local functions by name.
+            if (s.Kind is "namespace" or "function" || line < s.StartLine || line > s.EndLine) continue;
             if (best is null || s.EndLine - s.StartLine <= best.EndLine - best.StartLine) best = s;
         }
         if (best is null) return null;

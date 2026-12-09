@@ -82,6 +82,9 @@ public sealed class ChatAgent(OllamaClient client, ToolRegistry tools, string mo
             if (round >= MaxToolRounds)
             {
                 WriteDim($"[tool round limit ({MaxToolRounds}) reached; stopping]\n");
+                // Answer every call anyway: an assistant tool call without a result breaks the next turn's history.
+                foreach (var call in calls)
+                    _history.Add(ChatMessage.Tool(call.Function.Name, $"error: not run; the tool round limit ({MaxToolRounds}) was reached"));
                 return;
             }
 

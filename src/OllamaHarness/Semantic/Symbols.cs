@@ -428,7 +428,9 @@ public static partial class SymbolResolver
                 var info = model.GetSymbolInfo(n, ct);
                 var sym = info.Symbol ?? info.CandidateSymbols.FirstOrDefault();
                 if (sym is null) continue;
-                if (SymbolText.IsNavigable(sym)) referenced.Add(SymbolText.Normalize(sym));
+                // A local function normalizes to its container ("uses Part.Run()" inside Part.Run): not useful.
+                if (SymbolText.IsNavigable(sym) && sym is not IMethodSymbol { MethodKind: MethodKind.LocalFunction })
+                    referenced.Add(SymbolText.Normalize(sym));
                 break;
             }
         }

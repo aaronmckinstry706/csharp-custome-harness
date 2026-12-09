@@ -75,6 +75,9 @@ public sealed class Workspace
         return current;
     }
 
+    /// <summary>False for a symlink (or a path under one) that leads outside the root.</summary>
+    public bool StaysInside(string full) => IsUnderRealRoot(RealPath(full));
+
     private bool IsUnderRealRoot(string real) =>
         real.Equals(_realRoot, PathCmp) || real.StartsWith(_realRoot + Path.DirectorySeparatorChar, PathCmp);
 
@@ -158,12 +161,20 @@ public sealed class Workspace
         return buf[..n].Contains((byte)0);
     }
 
-    public static async Task<TextFile> ReadTextAsync(string full, CancellationToken ct)
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <param name="strict">Throw on invalid UTF-8 instead of decoding it to U+FFFD: required before writing the file back.</param>
+    public static async Task<TextFile> ReadTextAsync(string full, CancellationToken ct, bool strict = false)
     {
         var bytes = await File.ReadAllBytesAsync(full, ct);
         if (Array.IndexOf(bytes, (byte)0) >= 0) throw new ToolException("file looks binary");
         var bom = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble);
-        var raw = Encoding.UTF8.GetString(bom ? bytes[3..] : bytes);
+        string raw;
+        try { raw = (strict ? StrictUtf8 : Encoding.UTF8).GetString(bom ? bytes[3..] : bytes); }
+        catch (DecoderFallbackException)
+        {
+            throw new ToolException("file is not valid UTF-8 (another encoding?); editing it would corrupt it");
+        }
         var crlf = raw.Contains("\r\n");
         return new TextFile(raw.ReplaceLineEndings("\n"), crlf, bom);
     }

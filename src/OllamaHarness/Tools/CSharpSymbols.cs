@@ -39,11 +39,22 @@ public static partial class CSharpSymbols
         SourceText text, List<CSharpSymbol> result)
     {
         GlobalStatementSyntax? firstGlobal = null, lastGlobal = null;
+        var globals = new List<GlobalStatementSyntax>();
         void FlushGlobals()
         {
             if (firstGlobal is null) return;
             var span = TextSpan.FromBounds(firstGlobal.SpanStart, lastGlobal!.Span.End);
             result.Add(Make("top-level", ["<top-level>"], "top-level statements", containers, depth, span, text));
+            // Functions declared among top-level statements are a program's "methods": list them so outline
+            // shows them and read_symbol can read them by name.
+            foreach (var fn in globals.Select(x => x.Statement).OfType<LocalFunctionStatementSyntax>())
+            {
+                var fnSpan = TextSpan.FromBounds(fn.SpanStart, fn.Span.End);
+                var end = new[] { fn.Body?.SpanStart ?? -1, fn.ExpressionBody?.SpanStart ?? -1 }.Where(p => p >= 0).DefaultIfEmpty(fn.Span.End).Min();
+                var sig = Collapse(text.ToString(TextSpan.FromBounds(fn.SpanStart, end))).TrimEnd(';', ' ');
+                result.Add(Make("function", [fn.Identifier.Text], sig, containers, depth + 1, fnSpan, text));
+            }
+            globals.Clear();
             firstGlobal = lastGlobal = null;
         }
 
@@ -53,6 +64,7 @@ public static partial class CSharpSymbols
             {
                 firstGlobal ??= g;
                 lastGlobal = g;
+                globals.Add(g);
                 continue;
             }
             FlushGlobals();

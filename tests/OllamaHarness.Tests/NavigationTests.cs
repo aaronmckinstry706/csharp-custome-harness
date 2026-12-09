@@ -306,6 +306,7 @@ public sealed class NavigationTests(NavigationFixture f) : IClassFixture<Navigat
         Assert.StartsWith("error: unknown direction 'sideways'", await Hierarchy(new { symbol = "Helper.Format", direction = "sideways" }));
         Assert.StartsWith("callers of", Norm(await Hierarchy(new { symbol = "Helper.Format(double d)", direction = "callers" }))[0]); // tolerated
         Assert.StartsWith("callers of # method Helper.Format", Norm(await Hierarchy(new { symbol = "helper.format", direction = "callers" }))[0]); // case fallback
+        Assert.StartsWith("callers of # method Helper.Format", Norm(await Hierarchy(new { symbol = "Helper.Format#12", direction = "callers" }))[0]); // glued id ignored
     }
 
     [Fact]

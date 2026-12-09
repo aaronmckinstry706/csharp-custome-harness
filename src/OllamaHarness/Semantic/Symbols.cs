@@ -168,6 +168,8 @@ public static partial class SymbolResolver
     {
         spec = spec.Trim().Trim('`', '"', '\'');
         if (spec.Length == 0) throw new ToolException("symbol is empty");
+        // "Helper.Format#12": models glue an id onto a name; the name is the reliable part.
+        if (NameWithId().Match(spec) is { Success: true } nm) spec = nm.Groups[1].Value;
 
         if (IdSpec().Match(spec) is { Success: true } im)
         {
@@ -356,5 +358,6 @@ public static partial class SymbolResolver
     }
 
     [GeneratedRegex(@"^#(\d+)$")] private static partial Regex IdSpec();
+    [GeneratedRegex(@"^([^#\s]+?)\s*#\d+$")] private static partial Regex NameWithId();
     [GeneratedRegex(@"^(?<path>.+\.cs):(?<line>\d+)(?::(?<col>\d+))?$", RegexOptions.IgnoreCase)] private static partial Regex PositionSpec();
 }

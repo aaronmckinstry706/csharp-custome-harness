@@ -416,6 +416,9 @@ public static partial class SymbolResolver
             if (node is null) continue;
 
             var decl = model.GetDeclaredSymbol(node, ct);
+            // A local function's declaration normalizes to its container ("declares Parser.Parse" on the
+            // line of a local function inside Parse): wrong, so leave it out; [in ...] still names the container.
+            if (decl is IMethodSymbol { MethodKind: MethodKind.LocalFunction }) continue;
             if (decl is not null && SymbolText.IsNavigable(decl))
             {
                 declared.Add(SymbolText.Normalize(decl));

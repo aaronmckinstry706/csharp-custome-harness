@@ -303,3 +303,27 @@ public sealed class ReadSymbolLeniencyTests(SpecRoundTripFixture f) : IClassFixt
         Assert.Contains("public static int Run()", r);
     }
 }
+
+public sealed class LocalFunctionSymbolAtTests
+{
+    [Fact]
+    public async Task SymbolAt_LocalFunctionLine_DoesNotClaimToDeclareContainer()
+    {
+        using var t = new TestWorkspace();
+        t.Write("Local.cs", """
+            public class Parser
+            {
+                public int Parse(string s)
+                {
+                    int Digit(char c) => c - '0';
+                    return Digit(s[0]);
+                }
+            }
+            """);
+        using var index = new CodeIndex(t.Ws, useMsBuild: false);
+        var r = await new SymbolAtTool(index).CallViaRegistry(new { path = "Local.cs", line = 5 });
+        Assert.DoesNotContain("declares", r);
+        Assert.DoesNotContain("uses #1 method Parser.Parse", r);
+        Assert.Matches(@"\[in #\d+ method Parser\.Parse\(string\)\]", r);
+    }
+}

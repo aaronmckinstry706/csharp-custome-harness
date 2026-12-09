@@ -23,6 +23,8 @@ public sealed class ChatAgent(OllamaClient client, ToolRegistry tools, string mo
     private int _countedUpTo;
 
     public int MaxToolRounds { get; init; } = 10;
+    /// <summary>Stop the turn after this many blocked repeats of identical failing calls.</summary>
+    public int MaxBlockedRepeats { get; init; } = 3;
     public bool ShowThinking { get; init; } = true;
     public bool ShowStats { get; init; }
     public string? SystemPrompt { get; init; }
@@ -63,6 +65,11 @@ public sealed class ChatAgent(OllamaClient client, ToolRegistry tools, string mo
         if (_history.Count == 0 && SystemPrompt is not null) _history.Add(ChatMessage.System(SystemPrompt));
         _history.Add(ChatMessage.User(userInput));
 
+        // Identical failing calls (name + canonical args) -> times failed this turn. Cleared when a mutating tool
+        // (replace) succeeds, since the same call may then behave differently (e.g. build after an edit).
+        var failed = new Dictionary<string, int>(StringComparer.Ordinal);
+        var blocked = 0;
+
         for (var round = 0; ; round++)
         {
             ManageContext();
@@ -82,10 +89,73 @@ public sealed class ChatAgent(OllamaClient client, ToolRegistry tools, string mo
             {
                 var argsJson = call.Function.Arguments.ValueKind == JsonValueKind.Undefined ? "{}" : call.Function.Arguments.GetRawText();
                 WriteDim($"[tool] {call.Function.Name}({argsJson})\n");
-                var result = await tools.InvokeAsync(call, ct);
+
+                string result;
+                var key = call.Function.Name + " " + CanonicalJson(call.Function.Arguments);
+                if (failed.TryGetValue(key, out var times))
+                {
+                    // Nothing changed since it failed, so running it again would fail the same way.
+                    failed[key] = times + 1;
+                    blocked++;
+                    result = $"error: this exact call already failed {times} time(s) in this turn and nothing has changed since, " +
+                             "so it was not run again. Change the arguments, use a different tool, or answer with what you have.";
+                }
+                else
+                {
+                    result = await tools.InvokeAsync(call, ct);
+                    if (result.StartsWith("error", StringComparison.Ordinal)) failed[key] = 1;
+                    else if (tools.Mutates(call.Function.Name)) failed.Clear();
+                }
                 WriteDim($"[tool] -> {Preview(result)}\n");
                 var stub = $"[elided to save context: {call.Function.Name}({Truncate(argsJson, 150)}) returned {result.Length} chars; call again if needed]";
                 _history.Add(ChatMessage.Tool(call.Function.Name, result, result.Length > stub.Length ? stub : null));
+            }
+
+            if (blocked >= MaxBlockedRepeats)
+            {
+                WriteDim($"[stopping turn: the model repeated failing tool calls {blocked} times]\n");
+                return;
+            }
+        }
+    }
+
+    /// <summary>JSON with object keys sorted recursively, so argument order doesn't defeat repeat detection.</summary>
+    internal static string CanonicalJson(JsonElement e)
+    {
+        if (e.ValueKind == JsonValueKind.Undefined) return "{}";
+        var sb = new StringBuilder();
+        Write(e);
+        return sb.ToString();
+
+        void Write(JsonElement v)
+        {
+            switch (v.ValueKind)
+            {
+                case JsonValueKind.Object:
+                    sb.Append('{');
+                    var first = true;
+                    foreach (var p in v.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
+                    {
+                        if (!first) sb.Append(',');
+                        first = false;
+                        sb.Append(JsonSerializer.Serialize(p.Name)).Append(':');
+                        Write(p.Value);
+                    }
+                    sb.Append('}');
+                    break;
+                case JsonValueKind.Array:
+                    sb.Append('[');
+                    var i = 0;
+                    foreach (var item in v.EnumerateArray())
+                    {
+                        if (i++ > 0) sb.Append(',');
+                        Write(item);
+                    }
+                    sb.Append(']');
+                    break;
+                default:
+                    sb.Append(v.GetRawText());
+                    break;
             }
         }
     }

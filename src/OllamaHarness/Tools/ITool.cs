@@ -10,6 +10,9 @@ public interface ITool
     /// <summary>JSON Schema for the arguments object.</summary>
     JsonElement ParametersSchema { get; }
 
+    /// <summary>True if a successful call changes workspace files (so earlier failures may no longer fail).</summary>
+    bool Mutates => false;
+
     /// <summary>Execute the tool. Return value is sent back to the model verbatim as the tool message content.</summary>
     Task<string> InvokeAsync(JsonElement arguments, CancellationToken ct);
 }
@@ -37,6 +40,8 @@ public sealed class ToolRegistry
                 Parameters = t.ParametersSchema,
             },
         }).ToList();
+
+    public bool Mutates(string name) => _tools.TryGetValue(name, out var t) && t.Mutates;
 
     /// <summary>Never throws (except on cancellation): errors become a string result the model can see.</summary>
     public async Task<string> InvokeAsync(ToolCall call, CancellationToken ct)

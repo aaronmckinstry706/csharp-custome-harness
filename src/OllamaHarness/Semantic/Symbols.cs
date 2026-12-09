@@ -166,8 +166,10 @@ public static partial class SymbolResolver
 {
     public static async Task<ISymbol> ResolveAsync(CodeIndex index, Solution solution, string spec, string? path, CancellationToken ct)
     {
-        spec = spec.Trim().Trim('`', '"', '\'');
+        spec = spec.Trim().Trim('`', '"', '\'', '[', ']', '<', '>', ' ');
         if (spec.Length == 0) throw new ToolException("symbol is empty");
+        // A whole result line pasted back ("#1 method Report.Render()  Report.cs:15"): the leading id is what counts.
+        if (LeadingId().Match(spec) is { Success: true } lm) spec = lm.Groups[1].Value;
         // "Helper.Format#12": models glue an id onto a name; the name is the reliable part.
         if (NameWithId().Match(spec) is { Success: true } nm) spec = nm.Groups[1].Value;
 
@@ -359,5 +361,6 @@ public static partial class SymbolResolver
 
     [GeneratedRegex(@"^#(\d+)$")] private static partial Regex IdSpec();
     [GeneratedRegex(@"^([^#\s]+?)\s*#\d+$")] private static partial Regex NameWithId();
+    [GeneratedRegex(@"^(#\d+)\s+\S")] private static partial Regex LeadingId();
     [GeneratedRegex(@"^(?<path>.+\.cs):(?<line>\d+)(?::(?<col>\d+))?$", RegexOptions.IgnoreCase)] private static partial Regex PositionSpec();
 }

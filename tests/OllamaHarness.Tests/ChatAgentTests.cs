@@ -33,6 +33,102 @@ internal sealed class FakeOllama : HttpMessageHandler
         JsonSerializer.Serialize(new { message = new { role = "assistant", content = "" }, done = true, prompt_eval_count = promptTokens, eval_count = 10 });
 }
 
+/// <summary>Tool whose result depends on how often it ran; counts executions.</summary>
+internal sealed class CountingTool(string name, bool mutates, Func<int, string> result) : ITool
+{
+    public int Calls;
+    public string Name => name;
+    public string Description => name;
+    public JsonElement ParametersSchema { get; } = ToolArgs.Schema("""{"type":"object","properties":{}}""");
+    public bool Mutates => mutates;
+    public Task<string> InvokeAsync(JsonElement arguments, CancellationToken ct) => Task.FromResult(result(++Calls));
+}
+
+public sealed class RepeatGuardTests
+{
+    private static (ChatAgent, FakeOllama, StringWriter) Make(params ITool[] tools)
+    {
+        var fake = new FakeOllama();
+        var client = new OllamaClient(new HttpClient(fake) { BaseAddress = new Uri("http://fake/") });
+        var registry = new ToolRegistry();
+        foreach (var t in tools) registry.Register(t);
+        var output = new StringWriter();
+        return (new ChatAgent(client, registry, "m", output), fake, output);
+    }
+
+    private static string LastToolResult(FakeOllama fake, int request) =>
+        (string)fake.Requests[request]["messages"]!.AsArray().Last(m => (string)m!["role"]! == "tool")!["content"]!;
+
+    [Fact]
+    public async Task IdenticalFailingCall_IsNotRerun_ArgOrderIgnored_TurnStopsAfterThreeRepeats()
+    {
+        var bad = new CountingTool("lookup", false, _ => "error: unknown id #12");
+        var (agent, fake, output) = Make(bad);
+        fake.Responses.Enqueue(FakeOllama.ToolCall("lookup", new { a = 1, b = "x" }, 10));
+        fake.Responses.Enqueue(FakeOllama.ToolCall("lookup", new { b = "x", a = 1 }, 10)); // same call, other key order
+        fake.Responses.Enqueue(FakeOllama.ToolCall("lookup", new { a = 1, b = "x" }, 10));
+        fake.Responses.Enqueue(FakeOllama.ToolCall("lookup", new { a = 1, b = "x" }, 10));
+
+        await agent.RunTurnAsync("go", CancellationToken.None);
+
+        Assert.Equal(1, bad.Calls);
+        Assert.Equal(4, fake.Requests.Count); // 4th repeat answered, then stopped without another model request
+        Assert.StartsWith("error: this exact call already failed 1 time(s) in this turn", LastToolResult(fake, 2));
+        Assert.StartsWith("error: this exact call already failed 2 time(s)", LastToolResult(fake, 3));
+        Assert.Contains("[stopping turn: the model repeated failing tool calls 3 times]", output.ToString());
+    }
+
+    [Fact]
+    public async Task DifferentArgs_RunNormally()
+    {
+        var bad = new CountingTool("lookup", false, n => n == 1 ? "error: nope" : "found");
+        var (agent, fake, _) = Make(bad);
+        fake.Responses.Enqueue(FakeOllama.ToolCall("lookup", new { a = 1 }, 10));
+        fake.Responses.Enqueue(FakeOllama.ToolCall("lookup", new { a = 2 }, 10));
+        fake.Responses.Enqueue(FakeOllama.Text("ok", 10));
+        await agent.RunTurnAsync("go", CancellationToken.None);
+        Assert.Equal(2, bad.Calls);
+        Assert.Equal("found", LastToolResult(fake, 2));
+    }
+
+    [Fact]
+    public async Task SuccessfulMutation_ClearsFailures_SoBuildCanRunAgain()
+    {
+        var build = new CountingTool("build", false, n => n == 1 ? "error: build FAILED" : "build succeeded");
+        var edit = new CountingTool("replace", true, _ => "ok: edited");
+        var (agent, fake, _) = Make(build, edit);
+        fake.Responses.Enqueue(FakeOllama.ToolCall("build", new { }, 10));
+        fake.Responses.Enqueue(FakeOllama.ToolCall("replace", new { path = "A.cs" }, 10));
+        fake.Responses.Enqueue(FakeOllama.ToolCall("build", new { }, 10));
+        fake.Responses.Enqueue(FakeOllama.Text("done", 10));
+
+        await agent.RunTurnAsync("fix it", CancellationToken.None);
+
+        Assert.Equal(2, build.Calls);
+        Assert.Equal("build succeeded", LastToolResult(fake, 3));
+    }
+
+    [Fact]
+    public async Task FailuresDoNotCarryAcrossTurns()
+    {
+        var bad = new CountingTool("lookup", false, _ => "error: nope");
+        var (agent, fake, _) = Make(bad);
+        fake.Responses.Enqueue(FakeOllama.ToolCall("lookup", new { a = 1 }, 10));
+        fake.Responses.Enqueue(FakeOllama.Text("gave up", 10));
+        fake.Responses.Enqueue(FakeOllama.ToolCall("lookup", new { a = 1 }, 10));
+        fake.Responses.Enqueue(FakeOllama.Text("gave up again", 10));
+        await agent.RunTurnAsync("one", CancellationToken.None);
+        await agent.RunTurnAsync("two", CancellationToken.None);
+        Assert.Equal(2, bad.Calls);
+    }
+
+    [Theory]
+    [InlineData("""{"b":1,"a":{"d":[2,{"z":1,"y":2}],"c":null}}""", """{"a":{"c":null,"d":[2,{"y":2,"z":1}]},"b":1}""")]
+    [InlineData("""{}""", """{}""")]
+    public void CanonicalJson_SortsKeysRecursively(string input, string expected) =>
+        Assert.Equal(expected, ChatAgent.CanonicalJson(JsonDocument.Parse(input).RootElement));
+}
+
 public sealed class ChatAgentTests : IDisposable
 {
     private readonly TestWorkspace _t = new();

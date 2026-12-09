@@ -16,6 +16,8 @@ public sealed partial class ReplaceTool(Workspace ws, int contextLines = 3) : IT
 {
     public string Name => "replace";
 
+    public bool Mutates => true;
+
     public string Description =>
         "Edit a file by replacing old_text with new_text. old_text must appear exactly once; include a few " +
         "surrounding lines to make it unique. Keep snippets small. Empty new_text deletes old_text.";

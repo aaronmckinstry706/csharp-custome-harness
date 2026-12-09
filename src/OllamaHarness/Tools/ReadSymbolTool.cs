@@ -28,7 +28,7 @@ public sealed partial class ReadSymbolTool(Workspace ws, Semantic.CodeIndex? ind
 
     public async Task<string> InvokeAsync(JsonElement args, CancellationToken ct)
     {
-        var name = ToolArgs.RequireString(args, "name").Trim();
+        var name = ToolArgs.RequireString(args, "name", "symbol", "id", "query").Trim();
         string path;
         int? idLine = null;
         if (IdName().IsMatch(name))

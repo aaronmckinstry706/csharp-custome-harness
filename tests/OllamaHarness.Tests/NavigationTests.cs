@@ -307,6 +307,8 @@ public sealed class NavigationTests(NavigationFixture f) : IClassFixture<Navigat
         Assert.StartsWith("callers of", Norm(await Hierarchy(new { symbol = "Helper.Format(double d)", direction = "callers" }))[0]); // tolerated
         Assert.StartsWith("callers of # method Helper.Format", Norm(await Hierarchy(new { symbol = "helper.format", direction = "callers" }))[0]); // case fallback
         Assert.StartsWith("callers of # method Helper.Format", Norm(await Hierarchy(new { symbol = "Helper.Format#12", direction = "callers" }))[0]); // glued id ignored
+        Assert.StartsWith("callers of # method Helper.Format", Norm(await Hierarchy(new { symbol = "[Helper.Format]", direction = "callers" }))[0]);   // brackets
+        Assert.Equal(Norm(first), Norm(await Hierarchy(new { symbol = $"{id} method Helper.Format(double)  Report.cs:32", direction = "callers" }))); // pasted line
     }
 
     [Fact]
@@ -324,6 +326,18 @@ public sealed class NavigationTests(NavigationFixture f) : IClassFixture<Navigat
         Assert.StartsWith("# method ShapeExtensions.TotalArea", methods[^1]);
         Assert.StartsWith("(no symbols matching 'Zzz'", await tool.CallViaRegistry(new { query = "Zzz" }));
         Assert.StartsWith("error: unknown kind", await tool.CallViaRegistry(new { query = "A", kind = "banana" }));
+    }
+
+    [Fact]
+    public async Task ParameterAliases_AreAccepted()
+    {
+        Assert.StartsWith("# class Square", Norm(await new FindSymbolTool(f.Index).CallViaRegistry(new { name = "Square" }))[0]);
+        Assert.StartsWith("callers of # method Helper.Format", Norm(await Hierarchy(new { name = "Helper.Format", direction = "callers" }))[0]);
+        var id = Regex.Match(await new FindSymbolTool(f.Index).CallViaRegistry(new { query = "Report.Log" }), @"#\d+").Value;
+        Assert.StartsWith("// Report.cs:", await new ReadSymbolTool(f.T.Ws, f.Index).CallViaRegistry(new { symbol = id }));
+        Assert.StartsWith("Report.cs:", await new SearchTool(f.T.Ws).CallViaRegistry(new { query = "Helper.Format" }));
+        Assert.StartsWith("Report.cs:40: ", await new SymbolAtTool(f.Index).CallViaRegistry(new { file = "Report.cs", line = 40 }));
+        Assert.StartsWith("error: missing required argument 'query'", await new FindSymbolTool(f.Index).CallViaRegistry(new { q = "x" }));
     }
 
     [Fact]

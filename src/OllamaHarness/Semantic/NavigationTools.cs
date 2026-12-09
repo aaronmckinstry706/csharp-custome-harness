@@ -50,7 +50,7 @@ public sealed class FindSymbolTool(CodeIndex index, int defaultMax = 20) : Seman
 
     protected override async Task<string> RunAsync(Solution solution, JsonElement args, CancellationToken ct)
     {
-        var query = ToolArgs.RequireString(args, "query").Trim();
+        var query = ToolArgs.RequireString(args, "query", "name", "symbol", "pattern", "text").Trim();
         var kind = ToolArgs.GetString(args, "kind")?.Trim().ToLowerInvariant();
         if (kind is "" or "any" or "all") kind = null;
         if (kind is not null && !Kinds.Contains(kind)) throw new ToolException($"unknown kind '{kind}'; use one of {string.Join(", ", Kinds)}");
@@ -183,7 +183,7 @@ public sealed class CallHierarchyTool(CodeIndex index, int maxLines = 80, int ne
 
     protected override async Task<string> RunAsync(Solution solution, JsonElement args, CancellationToken ct)
     {
-        var spec = ToolArgs.RequireString(args, "symbol");
+        var spec = ToolArgs.RequireString(args, "symbol", "name", "query", "id", "target");
         // Required: defaulting silently answered the wrong question when small models omitted it.
         var direction = Navigator.ParseDirection(ToolArgs.GetString(args, "direction")
             ?? throw new ToolException("missing required argument 'direction' (callers, callees, implementations, base or references)"));

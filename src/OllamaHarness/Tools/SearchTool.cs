@@ -31,7 +31,7 @@ public sealed class SearchTool(Workspace ws, int maxFileBytes = 1 << 20, int max
 
     public async Task<string> InvokeAsync(JsonElement args, CancellationToken ct)
     {
-        var pattern = ToolArgs.RequireString(args, "pattern");
+        var pattern = ToolArgs.RequireString(args, "pattern", "query", "regex", "text");
         var path = ToolArgs.GetString(args, "path") ?? ".";
         var glob = ToolArgs.GetString(args, "glob");
         var ignoreCase = ToolArgs.GetBool(args, "ignore_case") ?? false;

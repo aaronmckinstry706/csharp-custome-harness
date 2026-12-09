@@ -13,7 +13,7 @@ public sealed class SearchTool(Workspace ws, int maxFileBytes = 1 << 20, int max
     public string Name => "search";
 
     public string Description =>
-        "Search file contents with a regex. Returns matching lines as path:line: text.";
+        "Search file contents with a regex. Returns matching lines as path:line: text, plus [in Type.Member] for C# files.";
 
     public JsonElement ParametersSchema { get; } = ToolArgs.Schema("""
         {
@@ -66,28 +66,50 @@ public sealed class SearchTool(Workspace ws, int maxFileBytes = 1 << 20, int max
             if (new FileInfo(file).Length > maxFileBytes || Workspace.LooksBinary(file)) continue;
 
             var rel = ws.Relative(file);
-            var lineNo = 0;
+            var lines = await File.ReadAllLinesAsync(file, ct);
+            var shown = new List<(int Line, string Text)>();
             var fileHit = false;
-            foreach (var line in await File.ReadAllLinesAsync(file, ct))
+            for (var i = 0; i < lines.Length; i++)
             {
-                lineNo++;
                 bool match;
-                try { match = rx.IsMatch(line); }
+                try { match = rx.IsMatch(lines[i]); }
                 catch (RegexMatchTimeoutException) { throw new ToolException("regex too slow; simplify the pattern"); }
                 if (!match) continue;
 
                 if (!fileHit) { fileHit = true; filesWithHits++; }
-                if (hits++ < max)
-                {
-                    var text = line.Trim();
-                    if (text.Length > maxLineChars) text = text[..maxLineChars] + "…";
-                    sb.Append($"{rel}:{lineNo}: {text}\n");
-                }
+                if (hits++ < max) shown.Add((i + 1, lines[i]));
+            }
+            if (shown.Count == 0) continue;
+
+            // C#: append the enclosing member (syntax-only, cheap) so the model can jump to call_hierarchy/read_symbol.
+            var symbols = file.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+                ? CSharpSymbols.Parse(string.Join('\n', lines))
+                : null;
+            foreach (var (lineNo, line) in shown)
+            {
+                var text = line.Trim();
+                if (text.Length > maxLineChars) text = text[..maxLineChars] + "…";
+                sb.Append($"{rel}:{lineNo}: {text}");
+                if (symbols is not null && Enclosing(symbols, lineNo) is { } enc) sb.Append("  [in ").Append(enc).Append(']');
+                sb.Append('\n');
             }
         }
 
         if (hits == 0) return note + "(no matches)";
         if (hits > max) sb.Append($"[{hits - max} more matches in {filesWithHits} files; narrow pattern, path or glob]\n");
         return sb.ToString();
+    }
+
+    /// <summary>Innermost type/member (not namespace) whose line range contains the line; "Type.Member" form.</summary>
+    internal static string? Enclosing(List<CSharpSymbol> symbols, int line)
+    {
+        CSharpSymbol? best = null;
+        foreach (var s in symbols)
+        {
+            if (s.Kind == "namespace" || line < s.StartLine || line > s.EndLine) continue;
+            if (best is null || s.EndLine - s.StartLine <= best.EndLine - best.StartLine) best = s;
+        }
+        if (best is null) return null;
+        return best.Kind == "top-level" ? "top-level statements" : string.Join('.', best.Containers.Append(best.Names[0]));
     }
 }

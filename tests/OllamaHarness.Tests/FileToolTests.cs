@@ -111,7 +111,7 @@ public sealed class SearchToolTests : IDisposable
     public async Task Regex_ReturnsPathLineText_SkipsObj()
     {
         var r = await _tool.Call(new { pattern = @"Foo\(\d" });
-        Assert.Equal("dir/b.cs:1: // calls Foo(1)\ndir/b.cs:2: Foo(1);\n", r);
+        Assert.Equal("dir/b.cs:1: // calls Foo(1)\ndir/b.cs:2: Foo(1);  [in top-level statements]\n", r);
     }
 
     [Fact]

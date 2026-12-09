@@ -307,7 +307,7 @@ public static partial class SymbolResolver
     }
 
     /// <summary>Split on '.'; everything from "operator" on is one part ("operator +", "implicit operator int").</summary>
-    private static string[] SplitQualified(string spec)
+    internal static string[] SplitQualified(string spec)
     {
         var op = spec.IndexOf("operator", StringComparison.Ordinal);
         var head = op > 0 ? spec[..op] : op == 0 ? "" : spec;

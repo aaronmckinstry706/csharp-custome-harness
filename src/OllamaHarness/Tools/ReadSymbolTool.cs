@@ -59,13 +59,10 @@ public sealed partial class ReadSymbolTool(Workspace ws, Semantic.CodeIndex? ind
             name = name[..at];
         }
         // Names as other tools print them: "IRepo<T>.Get(int)", "Counter.this[int]", "Money.operator -(Money)".
-        var bare = Semantic.SymbolResolver.BareName(name);
-        var opAt = bare.IndexOf("operator", StringComparison.Ordinal);
-        var parts = (opAt > 0 ? bare[..opAt] : opAt == 0 ? "" : bare).Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-        if (opAt >= 0) parts.Add(bare[opAt..]);
-        if (parts.Count == 0) throw new ToolException($"cannot parse name '{name}'");
+        var parts = Semantic.SymbolResolver.SplitQualified(Semantic.SymbolResolver.BareName(name));
+        if (parts.Length == 0) throw new ToolException($"cannot parse name '{name}'");
         var leaf = NoSpaces(parts[^1]);
-        var qualifiers = parts[..^1].ToArray();
+        var qualifiers = parts[..^1];
 
         var matches = symbols
             .Where(s => s.Kind != "namespace" && s.Names.Any(n => NoSpaces(n) == leaf))
